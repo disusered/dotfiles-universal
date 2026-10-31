@@ -82,3 +82,22 @@ http://:43111 {
 		respond 404
 	}
 }
+
+# Workers VPC reaches this loopback-only origin through the work-device-mcp
+# tunnel for the ambient edge Worker (Polychrome decision 0083). It passes
+# Portal's ambient projection and nothing else.
+http://:43112 {
+	bind 127.0.0.1
+	@ambient {
+		method GET HEAD
+		path /api/v1/ambient
+	}
+	handle @ambient {
+		reverse_proxy 127.0.0.1:43110 {
+			header_up Host 127.0.0.1:43110
+		}
+	}
+	handle {
+		respond 404
+	}
+}
