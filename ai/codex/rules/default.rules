@@ -98,13 +98,116 @@ prefix_rule(
 
 prefix_rule(
     pattern = ["psql"],
-    decision = "allow",
-    justification = "psql is allowed for database inspection and local development queries.",
+    decision = "prompt",
+    justification = "psql runs arbitrary SQL against any reachable database, including writes and tunnelled production hosts; review each invocation.",
     match = [
         "psql --version",
         "psql postgresql://localhost/postgres -c 'select 1'",
+        "psql -h db.example.com -c 'delete from users'",
     ],
 )
+
+# Guards. When rules overlap, Codex applies the strictest decision, so these
+# prompt rules keep approval even if a broader allow rule is added later.
+prefix_rule(
+    pattern = ["git", ["push", "cherry-pick", "rebase", "merge", "restore", "clean"]],
+    decision = "prompt",
+    justification = "Remote pushes and history or worktree rewrites need explicit authorization.",
+    match = [
+        "git push origin main",
+        "git cherry-pick abc123",
+        "git restore src/app.ts",
+    ],
+    not_match = [
+        "git merge-tree a b",
+        "git status",
+    ],
+)
+prefix_rule(pattern=["git", "reset", "--hard"], decision="prompt")
+prefix_rule(pattern=["git", "branch", ["-D", "-d", "--delete"]], decision="prompt")
+prefix_rule(pattern=["jj", ["rebase", "abandon"]], decision="prompt")
+prefix_rule(pattern=["jj", "git", "push"], decision="prompt")
+
+prefix_rule(
+    pattern = ["gh", ["api", "release"]],
+    decision = "prompt",
+    justification = "gh api can send any method to GitHub; releases publish outward.",
+    match = [
+        "gh api -X DELETE repos/o/r/branches/x",
+        "gh release create v1",
+    ],
+)
+prefix_rule(pattern=["gh", "pr", ["create", "edit", "close", "merge", "comment", "review"]], decision="prompt")
+prefix_rule(pattern=["gh", "issue", ["create", "edit", "close", "comment"]], decision="prompt")
+prefix_rule(pattern=["gh", "repo", ["create", "delete", "edit"]], decision="prompt")
+prefix_rule(pattern=["gh", ["secret", "variable"], ["set", "delete"]], decision="prompt")
+
+prefix_rule(
+    pattern = ["op", ["item", "read", "document", "inject"]],
+    decision = "prompt",
+    justification = "These print or change 1Password secrets; check presence without revealing values.",
+    match = [
+        "op item get Login --reveal",
+        "op read op://Personal/x/credential",
+    ],
+    not_match = [
+        "op run -- env",
+        "op whoami",
+    ],
+)
+prefix_rule(pattern=["gcloud", "secrets", "versions", "access"], decision="prompt")
+
+prefix_rule(
+    pattern = [["argocd", "kubectl", "./scripts/deploy.sh"]],
+    decision = "prompt",
+    justification = "Cluster and deployment commands change shared environments.",
+    match = [
+        "argocd app sync api",
+        "kubectl delete pod api",
+        "./scripts/deploy.sh",
+    ],
+)
+prefix_rule(pattern=["make", "release"], decision="prompt")
+prefix_rule(pattern=["npm", "run", "db:reset"], decision="prompt")
+prefix_rule(pattern=["dotnet", "ef", "database"], decision="prompt")
+prefix_rule(pattern=["bun", "run", "ynab:apply-evidence"], decision="prompt")
+prefix_rule(pattern=[["docker", "podman"], ["run", "exec", "rm", "rmi"]], decision="prompt")
+prefix_rule(pattern=[["docker", "podman"], ["system", "volume"], ["prune", "rm"]], decision="prompt")
+prefix_rule(pattern=["docker", "compose", ["down", "rm"]], decision="prompt")
+
+prefix_rule(
+    pattern = ["sudo"],
+    decision = "prompt",
+    justification = "Root commands need review.",
+    match = [
+        "sudo pacman -S uv",
+    ],
+)
+prefix_rule(
+    pattern = ["rm", ["-rf", "-fr", "-r", "-R", "--recursive"]],
+    decision = "prompt",
+    justification = "Recursive removal needs review.",
+    match = [
+        "rm -rf build",
+    ],
+    not_match = [
+        "rm uv.lock",
+    ],
+)
+prefix_rule(pattern=["cfg", ["cleanup", "dev", "down"]], decision="prompt")
+prefix_rule(pattern=["cfg", "process", ["stop", "restart"]], decision="prompt")
+prefix_rule(pattern=[["polychromectl", "/home/carlos/.cargo/bin/polychromectl"], ["black", "proposal", "red"]], decision="prompt")
+
+prefix_rule(
+    pattern = [["polychromectl", "/home/carlos/.cargo/bin/polychromectl"], ["validate", "lint", "index", "search", "export", "viz", "federation", "refresh", "log", "--help", "--version"]],
+    decision = "allow",
+    justification = "Polychrome checks, search and derived-output refreshes; publication, journal and decision commands prompt.",
+    match = [
+        "polychromectl lint",
+        "/home/carlos/.cargo/bin/polychromectl search tasks",
+    ],
+)
+prefix_rule(pattern=["systemctl", "--user", ["status", "show", "cat", "list-units", "list-timers", "is-active", "is-enabled"]], decision="allow")
 
 prefix_rule(
     pattern = [["docker", "podman"], ["ps", "logs", "inspect", "images", "version", "info", "stats", "top", "events"]],
@@ -256,8 +359,6 @@ prefix_rule(pattern=["npm", "run", "dev"], decision="allow")
 prefix_rule(pattern=["/home/carlos/.rotz/bin/rotz", "link"], decision="allow")
 prefix_rule(pattern=["npx", "skills"], decision="allow")
 prefix_rule(pattern=["/home/carlos/.rotz/bin/rotz", "-r", "install"], decision="allow")
-prefix_rule(pattern=["op", "item"], decision="allow")
-prefix_rule(pattern=["gh", "api"], decision="allow")
 prefix_rule(pattern=["uv", "run"], decision="allow")
 prefix_rule(pattern=["uv", "lock"], decision="allow")
 prefix_rule(pattern=["lsusb"], decision="allow")
@@ -294,14 +395,11 @@ prefix_rule(pattern=["gcloud", "logging", "read"], decision="allow")
 prefix_rule(pattern=["cfg", "leds"], decision="allow")
 prefix_rule(pattern=["systemctl", "list-jobs"], decision="allow")
 prefix_rule(pattern=["systemd-inhibit"], decision="allow")
-prefix_rule(pattern=["systemctl", "--user"], decision="allow")
 prefix_rule(pattern=["systemctl", "cat"], decision="allow")
 prefix_rule(pattern=["systemd-analyze"], decision="allow")
 prefix_rule(pattern=["ss", "-ltnp"], decision="allow")
-prefix_rule(pattern=["git", "cherry-pick"], decision="allow")
 prefix_rule(pattern=["python", "-m", "unittest"], decision="allow")
 prefix_rule(pattern=["git", "spr", "status"], decision="allow")
-prefix_rule(pattern=["gh", "pr", "close"], decision="allow")
 prefix_rule(pattern=["weidu"], decision="allow")
 prefix_rule(pattern=["rm", "uv.lock"], decision="allow")
 # E2E tests require authorization and the project's documented environment loader.
@@ -315,13 +413,11 @@ prefix_rule(pattern=["set", "+a"], decision="allow")
 prefix_rule(pattern=["npm", "run", "test:client:firebase-phone"], decision="allow")
 prefix_rule(pattern=["tailscale", "status"], decision="allow")
 prefix_rule(pattern=["tailscale", "whois"], decision="allow")
-prefix_rule(pattern=["argocd"], decision="allow")
 prefix_rule(pattern=["gcloud", "secrets", "list", "--project=boletera-qa", "--format=value(name)"], decision="allow")
 prefix_rule(pattern=["bundle", "exec", "rails"], decision="allow")
 prefix_rule(pattern=["git", "merge-tree"], decision="allow")
 prefix_rule(pattern=["git", "fetch"], decision="allow")
 prefix_rule(pattern=["git", "worktree"], decision="allow")
-prefix_rule(pattern=["gcloud", "secrets", "versions", "access", "latest", "--secret=smtp-secret", "--project=boletera-prod"], decision="allow")
 prefix_rule(pattern=["npm", "run", "test:admin:headless"], decision="allow")
 prefix_rule(pattern=["soffice"], decision="allow")
 prefix_rule(pattern=["npm", "run", "test:headless"], decision="allow")
@@ -339,44 +435,34 @@ prefix_rule(pattern=["gcloud", "run", "jobs", "list"], decision="allow")
 prefix_rule(pattern=["gcloud", "projects", "get-iam-policy"], decision="allow")
 prefix_rule(pattern=["cargo", "search"], decision="allow")
 prefix_rule(pattern=["cargo", "info"], decision="allow")
-prefix_rule(pattern=["dotnet", "ef", "database"], decision="allow")
 prefix_rule(pattern=["cargo", "fmt"], decision="allow")
 prefix_rule(pattern=["npm", "run", "test:e2e"], decision="allow")
 prefix_rule(pattern=["npm", "test"], decision="allow")
 prefix_rule(pattern=["npm", "run", "build"], decision="allow")
 prefix_rule(pattern=["bun", "run", "ynab:review:web"], decision="allow")
-prefix_rule(pattern=["git", "restore"], decision="allow")
 prefix_rule(pattern=["npx", "ai-elements@latest", "add"], decision="allow")
 prefix_rule(pattern=["git", "apply"], decision="allow")
 prefix_rule(pattern=[".herding/bin/validate-workgraph.sh"], decision="allow")
 prefix_rule(pattern=["/home/carlos/.cargo/bin/brainctl"], decision="allow")
-prefix_rule(pattern=["/home/carlos/.cargo/bin/polychromectl"], decision="allow")
 prefix_rule(pattern=["npx", "next"], decision="allow")
 prefix_rule(pattern=["mkdir", "-p"], decision="allow")
-prefix_rule(pattern=["npm", "run", "db:reset"], decision="allow")
 prefix_rule(pattern=["npx", "tsx"], decision="allow")
 prefix_rule(pattern=["gcloud", "sql", "instances", "describe"], decision="allow")
-prefix_rule(pattern=["docker", "exec"], decision="allow")
 prefix_rule(pattern=["dotnet", "restore"], decision="allow")
 prefix_rule(pattern=["opencode", "debug", "skill"], decision="allow")
-prefix_rule(pattern=["gh", "pr", "create"], decision="allow")
 prefix_rule(pattern=["cfg", "run"], decision="allow")
 prefix_rule(pattern=["git", "branch"], decision="allow")
 prefix_rule(pattern=["gcloud", "auth", "list"], decision="allow")
 prefix_rule(pattern=["gcloud", "sql", "instances", "list"], decision="allow")
 prefix_rule(pattern=["udevadm", "monitor"], decision="allow")
 prefix_rule(pattern=["rm", "-f", "/tmp/xbol-qa-admin-identities.json", "/tmp/xbol-database-preparation/failed-20260714T170044413Z.sql.gz"], decision="allow")
-prefix_rule(pattern=["docker", "run"], decision="allow")
-prefix_rule(pattern=["git", "push"], decision="allow")
 prefix_rule(pattern=["head", "-n", "20"], decision="allow")
 prefix_rule(pattern=["npm", "run", "typecheck"], decision="allow")
 prefix_rule(pattern=["gh", "auth", "status"], decision="allow")
-prefix_rule(pattern=["gcloud"], decision="allow")
 prefix_rule(pattern=["git", "switch"], decision="allow")
 prefix_rule(pattern=["dotnet", "format"], decision="allow")
 prefix_rule(pattern=["/tmp/xbol-inspect-box-office.zsh"], decision="allow")
 prefix_rule(pattern=["gh", "search", "code"], decision="allow")
-prefix_rule(pattern=["sudo", "install"], decision="allow")
 prefix_rule(pattern=["pnpm", "lint"], decision="allow")
 prefix_rule(pattern=["pnpm", "portalctl"], decision="allow")
 prefix_rule(pattern=["pnpm", "test"], decision="allow")
@@ -389,7 +475,6 @@ prefix_rule(pattern=["podman", "compose", "ps"], decision="allow")
 prefix_rule(pattern=["pnpm", "exec", "prettier", "--write", "apps/web/src/app/page.tsx"], decision="allow")
 prefix_rule(pattern=["npm", "run", "format:check"], decision="allow")
 prefix_rule(pattern=["dotnet", "watch"], decision="allow")
-prefix_rule(pattern=["./scripts/deploy.sh"], decision="allow")
 prefix_rule(pattern=["/usr/bin/bun", "run", "ynab:discover"], decision="allow")
 prefix_rule(pattern=["pnpm", "view", "typescript", "version"], decision="allow")
 prefix_rule(pattern=["tflint"], decision="allow")
@@ -421,26 +506,20 @@ prefix_rule(pattern=["pnpm", "add", "--save-exact"], decision="allow")
 prefix_rule(pattern=["pnpm", "test:xbol-index"], decision="allow")
 prefix_rule(pattern=["jj", "diff"], decision="allow")
 prefix_rule(pattern=["jj", "status"], decision="allow")
-prefix_rule(pattern=["jj", "rebase"], decision="allow")
 prefix_rule(pattern=["pnpm", "typecheck"], decision="allow")
 prefix_rule(pattern=["jj", "--config", "signing.backends.ssh.program=\"/opt/1Password/op-ssh-sign\""], decision="allow")
 prefix_rule(pattern=["docker", "compose", "start"], decision="allow")
-prefix_rule(pattern=["git", "merge"], decision="allow")
 prefix_rule(pattern=["docker", "port"], decision="allow")
 prefix_rule(pattern=["cfg", "up", "--workspace"], decision="allow")
 prefix_rule(pattern=["git", "ls-remote"], decision="allow")
 prefix_rule(pattern=["npm", "run", "qa:xbs329:diagnostics"], decision="allow")
-prefix_rule(pattern=["aws"], decision="allow")
 prefix_rule(pattern=["op", "run"], decision="allow")
 prefix_rule(pattern=["docker", "cp"], decision="allow")
 prefix_rule(pattern=["kitty", "@"], decision="allow")
-prefix_rule(pattern=["sudo", "/home/carlos/.rotz/bin/rotz"], decision="allow")
-prefix_rule(pattern=["gh", "pr", "edit"], decision="allow")
 prefix_rule(pattern=["blender", "--background"], decision="allow")
 prefix_rule(pattern=["npm", "ci"], decision="allow")
 prefix_rule(pattern=[".", "./.env.example"], decision="allow")
 prefix_rule(pattern=["pnpm", "exec", "tsx", "apps/portalctl/src/index.ts", "health"], decision="allow")
-prefix_rule(pattern=["make", "release"], decision="allow")
 prefix_rule(pattern=["pnpm", "--filter", "@herding-cats/ui", "test"], decision="allow")
 prefix_rule(pattern=["docker", "compose", "up", "--help"], decision="allow")
 prefix_rule(pattern=["git", "rev-parse", "--show-toplevel"], decision="allow")
