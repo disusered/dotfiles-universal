@@ -61,11 +61,22 @@ linux|darwin:
         printf '{}\n' > "$settings_cfg"
       fi
       tmp_settings="$(mktemp)"
-      jq '
+      # permissions.json is curated; grants the CLI persists locally are kept
+      # unless retired. Multiline entries are dropped because the CLI rejects them.
+      jq --slurpfile managed "$HOME/.dotfiles/ai/antigravity-cli/permissions.json" '
+        $managed[0] as $m
+        | def merged($k): ((.permissions[$k] // []) - $m.retire + $m[$k])
+            | map(select(contains("\n") | not)) | unique;
         .title = {
           "type": "command",
           "command": "~/.gemini/antigravity-cli/title.sh"
         }
+        | .agentMode //= "auto"
+        | .permissions = {
+            "allow": merged("allow"),
+            "ask": merged("ask"),
+            "deny": merged("deny")
+          }
       ' "$settings_cfg" > "$tmp_settings"
       mv "$tmp_settings" "$settings_cfg"
     depends:
