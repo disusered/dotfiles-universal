@@ -1,0 +1,12 @@
+linux[whoami.distro^="Arch"]:
+  installs:
+    cmd: |
+      audio_record_src=/home/carlos/Development/ME/herding-cats/utilities/audio-record/audio-record.py
+      if [ ! -f "$audio_record_src" ]; then
+        printf '%s\n' "audio-record source is missing: $audio_record_src" >&2
+        exit 1
+      fi
+      install -Dm755 "$audio_record_src" ~/.local/bin/audio-record
+    depends:
+      - /tools/ffmpeg
+      - /lib/pipewire

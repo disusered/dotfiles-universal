@@ -56,6 +56,7 @@ window#waybar {
 #privacy,
 #idle_inhibitor,
 #custom-timer,
+#custom-audio-record,
 #custom-weather,
 #custom-powermenu {
   background-color: #{{ surface0 | hex }};
@@ -108,4 +109,15 @@ window#waybar {
 #privacy {
   background-color: #{{ red | hex }};
   color: #{{ surface0 | hex }};
+}
+
+#custom-audio-record.recording {
+  background-color: #{{ red | hex }};
+  color: #{{ base | hex }};
+}
+
+#custom-audio-record.degraded,
+#custom-audio-record.error {
+  background-color: #{{ yellow | hex }};
+  color: #{{ base | hex }};
 }

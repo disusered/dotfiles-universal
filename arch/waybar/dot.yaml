@@ -10,6 +10,7 @@ linux[whoami.distro^="Arch"]:
       - /arch/hyprland
       - /lib/pipewire
       - /tools/timerbar
+      - /tools/audio-record
   links:
     config.jsonc: ~/.config/waybar/config.jsonc
     style.css: ~/.config/waybar/style.css

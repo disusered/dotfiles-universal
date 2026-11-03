@@ -17,6 +17,7 @@
       "hyprland/window"
     ],
     "modules-right": [
+      "custom/audio-record",
       "idle_inhibitor",
       "custom/timer",
       "privacy",
@@ -24,6 +25,14 @@
       "tray",
       "wireplumber"
     ],
+    "custom/audio-record": {
+      "exec": "/home/carlos/.local/bin/audio-record watch",
+      "return-type": "json",
+      "restart-interval": 2,
+      "exec-on-event": false,
+      "on-click": "/home/carlos/.local/bin/audio-record toggle",
+      "on-click-right": "/home/carlos/.local/bin/audio-record stop"
+    },
     "hyprland/workspaces": {
       "format": "{icon}",
       "format-icons": {
@@ -149,8 +158,17 @@
       "hyprland/window"
     ],
     "modules-right": [
+      "custom/audio-record",
       "mpris",
     ],
+    "custom/audio-record": {
+      "exec": "/home/carlos/.local/bin/audio-record watch",
+      "return-type": "json",
+      "restart-interval": 2,
+      "exec-on-event": false,
+      "on-click": "/home/carlos/.local/bin/audio-record toggle",
+      "on-click-right": "/home/carlos/.local/bin/audio-record stop"
+    },
     "hyprland/workspaces": {
       "format": "{icon}",
       "format-icons": {
@@ -218,12 +236,21 @@
       "hyprland/window"
     ],
     "modules-right": [
+      "custom/audio-record",
       "idle_inhibitor",
       "custom/timer",
       "privacy",
       "tray",
       "wireplumber"
     ],
+    "custom/audio-record": {
+      "exec": "/home/carlos/.local/bin/audio-record watch",
+      "return-type": "json",
+      "restart-interval": 2,
+      "exec-on-event": false,
+      "on-click": "/home/carlos/.local/bin/audio-record toggle",
+      "on-click-right": "/home/carlos/.local/bin/audio-record stop"
+    },
     "hyprland/workspaces": {
       "format": "{icon}",
       "format-icons": {
