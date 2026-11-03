@@ -32,5 +32,7 @@ ProtectSystem=strict
 RestrictRealtime=true
 RestrictSUIDSGID=true
 
+ReadWritePaths=-%h/Recordings/Meetings
+
 [Install]
 WantedBy=default.target
