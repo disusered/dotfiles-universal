@@ -33,6 +33,8 @@ The installed Qsynth menu entry runs `qsynth-casio`: it starts Qsynth with the
 saved FluidR3/PulseAudio settings and connects only the Casio. Connect the
 keyboard before opening it. If reconnected later, run
 `aconnect 'CASIO USB-MIDI:0' 'FLUID Synth (Qsynth):0'`.
+Alternatively, start FluidSynth directly as a PipeWire ALSA sequencer client:
+`fluidsynth -a pipewire -m alsa_seq /usr/share/soundfonts/FluidR3_GM.sf2`
 Turn Local Off or lower the Casio volume for computer-only sound.
 VMPK uses ALSA input/output to the Casio, with Omni input enabled and Thru off.
 Clicking VMPK keys sends MIDI to the Casio; physical key input should highlight
