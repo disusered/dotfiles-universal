@@ -1,0 +1,19 @@
+pkgname=linthesia
+pkgver=0.8.0.r195
+pkgrel=1
+pkgdesc='Learn piano by playing MIDI files with falling notes'
+arch=('x86_64')
+url='https://github.com/linthesia/linthesia'
+license=('GPL-2.0-only')
+depends=('alsa-lib' 'libglvnd' 'glibmm' 'sqlite' 'sdl2' 'sdl2_ttf' 'sdl2_image')
+makedepends=('meson' 'ninja' 'gettext')
+_commit=7f9d7f53630c24264a4c67f74bf529526911acdf
+source=("linthesia-${_commit}.tar.gz::https://github.com/linthesia/linthesia/archive/${_commit}.tar.gz")
+sha256sums=('e769fab02cafd059af09cfe11e8b260a54048eba1ad483247764712bf092d0bb')
+build() {
+  arch-meson "linthesia-${_commit}" build
+  meson compile -C build
+}
+package() {
+  DESTDIR="$pkgdir" meson install -C build
+}

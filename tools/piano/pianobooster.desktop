@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Piano Booster
+GenericName=Piano Teacher
+Comment=Learn piano with the Casio keyboard
+Icon=pianobooster
+Exec=env QT_QPA_PLATFORM=xcb /usr/bin/pianobooster %f
+StartupNotify=true
+Terminal=false
+MimeType=audio/x-karaoke;audio/x-midi;audio/midi;
+Categories=Music;Education;

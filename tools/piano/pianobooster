@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# PianoBooster 1.0 clears its GL surface with alpha zero under native Wayland.
+export QT_QPA_PLATFORM=xcb
+exec /usr/bin/pianobooster "$@"

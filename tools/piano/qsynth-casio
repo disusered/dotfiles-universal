@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Qsynth's broad auto-connect also connects other apps; connect only the Casio.
+set -u
+/usr/bin/qsynth "$@" &
+synth_pid=$!
+for attempt in {1..50}; do
+  if aconnect 'CASIO USB-MIDI:0' 'FLUID Synth (Qsynth):0' 2>/dev/null; then
+    break
+  fi
+  kill -0 "$synth_pid" 2>/dev/null || break
+  sleep 0.1
+done
+wait "$synth_pid"

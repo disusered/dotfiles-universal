@@ -1,0 +1,10 @@
+linux[whoami.distro^="Arch"]:
+  installs:
+    cmd: bash ~/.dotfiles/tools/piano/install.sh
+    depends:
+      - /lib/pipewire
+  links:
+    pianobooster: ~/.local/bin/pianobooster
+    pianobooster.desktop: ~/.local/share/applications/pianobooster.desktop
+    qsynth-casio: ~/.local/bin/qsynth-casio
+    qsynth.desktop: ~/.local/share/applications/qsynth.desktop

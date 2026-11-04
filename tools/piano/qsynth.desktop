@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Qsynth
+GenericName=FluidSynth GUI
+Comment=Play FluidR3 through computer audio with the Casio
+Icon=qsynth
+Exec=qsynth-casio
+Terminal=false
+Categories=AudioVideo;Audio;Midi;
