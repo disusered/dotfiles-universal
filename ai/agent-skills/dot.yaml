@@ -31,6 +31,9 @@ global:
     plain-english:
       - ~/.agents/skills/plain-english
       - ~/.claude/skills/plain-english
+    transcribe-recording:
+      - ~/.agents/skills/transcribe-recording
+      - ~/.claude/skills/transcribe-recording
     git-commit/commands/git-commit.md:
       - ~/.claude/commands/git-commit.md
     slop-clean/commands/slop-clean.md:
