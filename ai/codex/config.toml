@@ -128,7 +128,7 @@ trust_level = "trusted"
 [projects."/home/carlos/Development/XBOL/xbol-bastion"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/XBOL/Estimates"]
+[projects."/home/carlos/Documents/Work/XBOL/Estimates"]
 trust_level = "trusted"
 
 [projects."/home/carlos/.openviking/openviking-repo"]
@@ -167,28 +167,28 @@ trust_level = "trusted"
 [projects."/home/carlos/Development/ITERAMIND/projects/impactod4130"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Codex/2026-08-25/use-only-the-slack-connector-for"]
+[projects."/home/carlos/Documents/Archive/Codex/2026-08-25/use-only-the-slack-connector-for"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Codex/2026-08-27/atlassian-rovo-plugin-atlassian-rovo-openai"]
+[projects."/home/carlos/Documents/Archive/Codex/2026-08-27/atlassian-rovo-plugin-atlassian-rovo-openai"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Codex/2026-08-27/realtime-voice-chat"]
+[projects."/home/carlos/Documents/Archive/Codex/2026-08-27/realtime-voice-chat"]
 trust_level = "trusted"
 
 [projects."/home/carlos/Development/BRI"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Codex/2026-08-28/linear-plugin-linear-openai-curated-remote"]
+[projects."/home/carlos/Documents/Archive/Codex/2026-08-28/linear-plugin-linear-openai-curated-remote"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Codex/2026-08-28/google-drive-plugin-google-drive-openai"]
+[projects."/home/carlos/Documents/Archive/Codex/2026-08-28/google-drive-plugin-google-drive-openai"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Codex/2026-08-28/create-a-scheduled-task-called-weekday"]
+[projects."/home/carlos/Documents/Archive/Codex/2026-08-28/create-a-scheduled-task-called-weekday"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Codex/2026-08-28/reply-to-maya-s-message-on"]
+[projects."/home/carlos/Documents/Archive/Codex/2026-08-28/reply-to-maya-s-message-on"]
 trust_level = "trusted"
 
 [projects."/home/carlos/Development/BRI/cosmiq"]
@@ -197,7 +197,7 @@ trust_level = "trusted"
 [projects."/home/carlos/Development/ME/STUDY/sicp"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Codex/2026-10-19/st"]
+[projects."/home/carlos/Documents/Archive/Codex/2026-10-19/st"]
 trust_level = "trusted"
 
 [plugins."codex-security@openai-curated"]
@@ -283,27 +283,36 @@ JAVA_HOME = "/home/carlos/.sdkman/candidates/java/21.0.12+1.1-tem"
 PATH = "/usr/bin:/bin"
 
 [mcp_servers.node_repl]
-args = []
 command = "/usr/lib/chatgpt/resources/cua_node/bin/node_repl"
-startup_timeout_sec = 120
+startup_timeout_sec = 120.0
 
 [mcp_servers.node_repl.env]
+BROWSER_USE_AVAILABLE_BACKENDS = "chrome,iab"
+BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
+BROWSER_USE_CODEX_APP_VERSION = "26.917.61114"
+BROWSER_USE_TINYSKY_ENABLED = "1"
+CODEX_CLI_PATH = "/usr/lib/chatgpt/resources/codex"
+CODEX_HOME = "/home/carlos/.codex"
+NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER = ""
+NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME = ""
 NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS = "1000"
 NODE_REPL_NODE_MODULE_DIRS = "/usr/lib/chatgpt/resources/cua_node/lib/node_modules"
 NODE_REPL_NODE_PATH = "/usr/lib/chatgpt/resources/cua_node/bin/node"
 NODE_REPL_TRUSTED_CODE_PATHS = "/home/carlos/.codex:/usr/lib/chatgpt/resources/cua_node/lib/node_modules"
-CODEX_HOME = "/home/carlos/.codex"
-BROWSER_USE_AVAILABLE_BACKENDS = "chrome,iab"
-BROWSER_USE_TINYSKY_ENABLED = "1"
-NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER = ""
-NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME = ""
-BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
-BROWSER_USE_CODEX_APP_VERSION = "26.917.61114"
 NODE_REPL_TRUSTED_SERVICES = '{"browser":"/home/carlos/.codex/plugins/cache/openai-bundled/browser/26.917.61114/scripts/browser-service.mjs"}'
-CODEX_CLI_PATH = "/usr/lib/chatgpt/resources/codex"
 
 [mcp_servers.figma]
 url = "https://mcp.figma.com/mcp"
+
+[mcp_servers.colab-mcp]
+command = "uvx"
+args = ["git+https://github.com/googlecolab/colab-mcp"]
+
+[mcp_servers.okf_shared]
+url = "https://okf.iteramind.dev/mcp"
+
+[mcp_servers.twenty]
+url = "https://crm.setec.one/mcp"
 
 [apps.connector_76869538009648d5b282a4bb21c3d157.tools."github.create_pull_request"]
 approval_mode = "approve"
