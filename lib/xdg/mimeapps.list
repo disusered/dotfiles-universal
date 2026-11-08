@@ -9,7 +9,6 @@ text/plain=nvim.desktop;vim.desktop;
 x-scheme-handler/mailto=userapp-Betterbird-UD97U3.desktop;eu.betterbird.Betterbird.desktop;
 x-scheme-handler/http=firefox.desktop;
 x-scheme-handler/https=firefox.desktop;
-x-scheme-handler/chrome=firefox.desktop;
 x-scheme-handler/mid=userapp-Betterbird-UD97U3.desktop;
 x-scheme-handler/news=userapp-Betterbird-LI06U3.desktop;
 x-scheme-handler/snews=userapp-Betterbird-LI06U3.desktop;
@@ -18,6 +17,7 @@ x-scheme-handler/feed=userapp-Betterbird-FTWAV3.desktop;
 application/rss+xml=userapp-Betterbird-FTWAV3.desktop;
 application/x-extension-rss=userapp-Betterbird-FTWAV3.desktop;
 x-scheme-handler/net.thunderbird=userapp-Betterbird-EU69U3.desktop;
+x-scheme-handler/chrome=firefox.desktop;
 
 [Default Applications]
 application/json=nvim.desktop;
