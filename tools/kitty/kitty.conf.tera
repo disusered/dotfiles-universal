@@ -37,7 +37,7 @@ sync_to_monitor yes
 # Window
 window_padding_width 5
 window_margin_width 1
-remember_window_size yes
+remember_window_size no
 initial_window_width 1200
 initial_window_height 800
 confirm_os_window_close 0
