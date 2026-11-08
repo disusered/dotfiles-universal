@@ -42,10 +42,11 @@ connector, whose `okf_v1_*` tools serve `polychrome` and nothing else. Follow
 
 ## Change
 
-- Through the connector: `okf_v1_preview_change`, show the whole preview, then
-  `okf_v1_apply_change` with the same change and `preview_id` once Carlos
-  approves. An applied change runs the maintenance below and reports it as
-  `maintenance.status`.
+- Through the connector: `okf_v1_preview_change`, then, when its diagnostics
+  are clean, `okf_v1_apply_change` with the same change and `preview_id` in the
+  same turn. Do not wait for Carlos to approve a Polychrome change; OKF
+  validation is the check. Report what was applied. An applied change runs the
+  maintenance below and reports it as `maintenance.status`.
 - With files, after meaningful curated changes run, from the repository root:
   1. `polychromectl log polychrome --message "<concise maintenance event>"`
   2. `polychromectl refresh polychrome`
