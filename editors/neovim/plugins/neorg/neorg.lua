@@ -68,10 +68,10 @@ return {
             config = {
               workspaces = {
                 black = "~/Development/ME/herding-cats/black",
-                study = "~/Documents/study",
-                projects = "~/Documents/projects",
-                blog = "~/Documents/blog",
-                work = "~/Documents/work",
+                study = "~/Documents/Learning",
+                projects = "~/Documents/Personal/Projects",
+                blog = "~/Documents/Personal/Writing",
+                work = "~/Documents/Work",
               },
               default_workspace = "black",
             },
@@ -203,7 +203,7 @@ return {
           local filename = vim.fn.fnamemodify(current_file, ":t:r")
 
           -- Create export directory
-          local export_dir = vim.fn.expand("~/Documents/exports")
+          local export_dir = vim.fn.expand("~/Documents/Reference/Exports")
           vim.fn.mkdir(export_dir, "p")
 
           -- Build output path
@@ -264,7 +264,7 @@ return {
                   return
                 end
                 local filename = vim.fn.fnamemodify(current_file, ":t:r")
-                local export_dir = vim.fn.expand("~/Documents/exports")
+                local export_dir = vim.fn.expand("~/Documents/Reference/Exports")
                 vim.fn.mkdir(export_dir, "p")
                 local output_file = export_dir .. "/" .. filename .. ".md"
                 vim.cmd("Neorg export to-file " .. output_file)

@@ -17,7 +17,7 @@ as btrfs and mounted with `compress=zstd:1,user_subvol_rm_allowed` (the backup s
 | `@steam` | `~/.local/share/Steam` | no, re-downloadable |
 | `@containers` (`chattr +C`) | `~/.local/share/containers` | `storage/volumes` only |
 | `@karakeep` | `~/.local/share/karakeep` | `data` only |
-| `archive` | symlinked from `Documents/CBZ Downloads`, `Documents/CRI/backups`, `Downloads/rtorrent` | no |
+| `archive` | symlinked from `Documents/Reference/Comics`, `Documents/Work/CRI/backups`, `Downloads/rtorrent` | no |
 | `backups` | — | holds the repository |
 
 Every subvolume mount uses `nofail`. The empty mount-point directories on
