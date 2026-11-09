@@ -1,6 +1,6 @@
 ---
 name: work-dag
-description: Plan any batch of work as a dependency graph (DAG) in one plan.yaml and run it to completion, including unattended through MCP with an orchestrator dispatching subagents. Use when someone wants to plan tonight, a project, a feature or a set of related tasks; untangle what depends on what; find what to do next; or hand a batch of work to agents to finish while they do other things. Replaces work-graph-planning.
+description: Plan any batch of work as a dependency graph (DAG) in one plan.yaml and run it to completion, including unattended through MCP with an orchestrator dispatching subagents, with a live dashboard that tells the owner when it's their turn. Use when someone wants to plan tonight, a project, a feature or a set of related tasks; untangle what depends on what; find what to do next; watch agents' progress; or hand a batch of work to agents to finish while they do other things. Replaces work-graph-planning.
 ---
 
 # Work DAG
@@ -9,15 +9,18 @@ Lineage: Luke Hutchison's method for building Zed with agents (2026-11-02): turn
 
 ## The one rule
 
-`plan.yaml` holds the work and its order. **Nothing about state is ever written there.** Every state is computed:
+`plan.yaml` holds the work and its order. **Nothing about state is ever written there.** What happens to the work goes in `runs.jsonl` beside it, an append-only log of claims, deliveries, pushbacks and acceptances. Every state is computed from the two:
 
-- **Done**: the node's `verify` command exits 0, run in the plan folder, each time it is asked.
-- **Ready**: not done, and every predecessor done.
-- **Blocked**: not done and not ready.
-- **Sink**: nothing depends on it. In a correct graph the sinks are the outcomes.
-- **Claimed**: an agent is working on it right now. This is a run fact, recorded in `runs.jsonl` beside the plan by whoever dispatches work, never in the plan.
+- **Delivered**: the latest delivery's link resolves (a file that exists, a URL that answers), nobody pushed it back since, and the node's optional `verify` command exits 0.
+- **Done**: delivered. For a sink (an outcome), also accepted by the plan's owner.
+- **Ready**: not done, not claimed, every predecessor done. **Blocked**: the rest.
 
-A stored status would be a second copy of these facts and would drift from them. `check` refuses `status`, `result` and timestamps in `plan.yaml`.
+Two gates keep "done" honest without anyone supervising the work:
+
+- **The next node gates the one before it.** An agent opens every deliverable it builds on before starting. If one is missing, broken or not what it claims, the agent can't continue: it pushes the predecessor back with the reason, which reopens it.
+- **The owner gates the outcomes.** A sink is done only when the owner, having opened its link, accepts it. It's on the CLI, never on MCP. An agent that can run commands could still accept; per-agent identities and audit logs come with Portal.
+
+A link that doesn't resolve is refused at delivery. A note about the work is not a deliverable.
 
 ## Start
 
@@ -27,6 +30,7 @@ Ask one question, once: **what is the reference, and what counts as done?** The 
 
 ```yaml
 title: Tonight, 2026-11-08
+owner: carlos                   # who accepts outcomes; default carlos
 reference: reference.md
 nodes:
   accounts:
@@ -35,39 +39,44 @@ nodes:
     owner: carlos               # required for input and decision
     done_when: Both handles claimed with the same name and a one-line bio.
     after: []
-  first-clip:
-    title: Render the first El Sonidito clip
+  sonidito-render:
+    title: Render the El Sonidito hook through CHIMERA
     kind: task
-    done_when: A 15-30 s looping clip renders from MusicXML through CHIMERA.
-    verify: test -s out/sonidito.mp4       # optional; see below
+    done_when: The hook renders as syllables, loops cleanly and lasts 15-30 s.
+    verify: test -s "$HOME/Development/ME/chimera-vocal-synth/out/sonidito.wav"   # optional extra check
     brief: Context the builder needs, with links.
-    after: [accounts, chimera-render]
+    after: [chimera-song-input]
 ```
 
 - A **node** is one small piece of work with a checkable done condition, finishable by one agent in one sitting. It is its own record, never a pointer to a ticket elsewhere.
 - **`after`** is the only edge: these must be done first.
-- **`verify`** checks the work itself: a test, a file, a query, a URL that answers. When the work can't be checked by a command (a person claims a handle, someone decides), leave `verify` out: the default is `test -s evidence/<id>.md`, and whoever does the work writes there what was produced, where, and how they confirmed it.
 - Something outside the work that holds a node up (a person's answer, a file someone owes, a choice nobody has made) is its own `input` or `decision` node with an owner.
 - Two pieces of work are two nodes, even when alike. Shared predecessors show how they relate.
 
 ## Tools
 
-The same verbs as a CLI (`scripts/dag.py <plan.yaml> <verb>`) and as the `work-dag` MCP server (`scripts/mcp_server.py`; every tool takes `plan`, the absolute path):
+`scripts/dag.py <plan.yaml> <verb>`, and the same verbs (except `accept`) on the `work-dag` MCP server (`scripts/mcp_server.py`; every tool takes `plan`, the absolute path):
 
 | Verb | What it does |
 |---|---|
-| `check` | Fails on a missing field, stored state, an unknown predecessor or a cycle. Warns when a node verifies done before its predecessors (a weak done condition or a wrong edge). Lists the sinks; read them. |
-| `ready` | The dispatch list: ready nodes nobody has claimed. Says `finished` when every sink is done. |
-| `show` | Every node in dependency order with its state, and the critical path to each sink. |
-| `brief <id>` | A self-contained brief: done condition, how it's checked, context, what it builds on (with evidence), what it unblocks, scope, how to report back. |
-| `claim <id>` | Record that an agent took a ready node. Refused if it isn't ready or is already claimed. |
-| `release <id>` | End the claim when the agent returns; reports whether `verify` now passes and what became ready. |
+| `check` | Fails on a missing field, stored state, an unknown predecessor or a cycle. Warns on a delivery whose link no longer resolves. Lists the sinks; read them. |
+| `ready` | The dispatch list. Says `finished` when every outcome is accepted. |
+| `show` | Every node with its state and deliverable, and the critical path to each sink. |
+| `brief <id>` | A self-contained brief: done condition, context, any pushback reasons, the deliverables it builds on (open them first), what it unblocks, scope, how to deliver. |
+| `claim <id> --agent A` | Take a ready node. Refused if it isn't ready or is already claimed. |
+| `deliver <id> --link L` | Hand in the deliverable. Refused if the link doesn't resolve. Ends the claim; lists what became ready. |
+| `pushback <id> --by B --reason R` | Node B can't build on `<id>`'s deliverable. Reopens `<id>` with the reason and releases B. Only a successor can push back. |
+| `release <id>` | Give a claimed node back undelivered. |
+| `review` | Outcomes delivered and waiting for the owner, with links. |
+| `accept <id>` | The owner accepts an outcome. CLI only. |
 | `add <id>` | Add work found along the way, with its edges. Refused if it breaks the graph. |
 
 Writes take a lock, so parallel agents are safe.
 
+## Watching it
+
+`scripts/dashboard.py <plan.yaml> [--port 8765]` serves a live page at `http://127.0.0.1:8765/`: a **Your turn** list at the top (person-owned nodes that are ready, outcomes waiting for acceptance, each with the exact command to run), the graph in dependency columns with every node's state and deliverable link, and recent activity. It redraws every few seconds from the plan and the log, and raises a desktop notification (`notify-send`) whenever something new becomes your turn.
+
 ## Running it
 
-Build `plan.yaml`, run `check` until it passes and every sink is an outcome. Then either run the loop yourself or hand it to an orchestrator: [orchestrator.md](orchestrator.md) is the unattended loop for Argon dispatching Flash subagents through `gemini-mcp`.
-
-Input and decision nodes owned by a person stay ready until that person writes their evidence; the loop never does their part for them, and keeps running everything that doesn't depend on it.
+Build `plan.yaml` and run `check` until it passes and every sink is an outcome. Start the dashboard. Then hand the loop to an orchestrator: [orchestrator.md](orchestrator.md) is the unattended loop for Argon dispatching Flash subagents through `gemini-mcp`. Person-owned nodes wait for their owner, and the loop keeps running everything that doesn't depend on them.

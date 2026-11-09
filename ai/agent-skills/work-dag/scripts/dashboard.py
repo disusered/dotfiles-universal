@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Live dashboard for a work DAG, plus a desktop notification when something is your turn.
+
+Usage: dashboard.py <plan.yaml> [--port 8765] [--host 127.0.0.1] [--interval 5]
+
+Serves a page at http://<host>:<port>/ that redraws from the plan and runs.jsonl every few
+seconds. "Your turn" means a node owned by a person is ready, or an outcome is delivered and
+waiting for acceptance; each new one also raises a notify-send notification.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dag  # noqa: E402
+
+PAGE = (Path(__file__).resolve().parent / "dashboard.html").read_text()
+
+
+def snapshot(path: Path) -> dict:
+    plan = dag.Plan(path)
+    hard = plan.structural()
+    if hard:
+        return {"title": plan.title, "errors": hard, "nodes": []}
+    succ = plan.successors()
+    claims = plan.claims()
+    depth: dict[str, int] = {}
+    for key in plan.topo():
+        preds = plan.nodes[key]["after"]
+        depth[key] = 1 + max((depth[p] for p in preds), default=-1)
+    nodes = []
+    for key in plan.topo():
+        node = plan.nodes[key]
+        delivery = plan.latest_delivery(key)
+        state = plan.state(key)
+        person = node.get("kind") in {"input", "decision"} and node.get("owner")
+        your_turn = (state == "ready" and bool(person)) or state == "review"
+        nodes.append({
+            "id": key, "title": node["title"], "kind": node["kind"],
+            "owner": node.get("owner"), "done_when": node["done_when"],
+            "after": node["after"], "sink": not succ[key], "depth": depth[key],
+            "state": state, "your_turn": your_turn,
+            "agent": claims.get(key, {}).get("agent"),
+            "link": delivery["link"] if delivery else None,
+            "pushbacks": [{"by": p["by"], "reason": p["reason"]}
+                          for p in plan.pushbacks_since_delivery(key)],
+        })
+    paths = {k: plan.critical_path(k) for k in plan.nodes if not succ[k]}
+    recent = [e for e in plan.events][-15:]
+    cli = f"python3 {Path(dag.__file__).resolve()} {plan.path}"
+    return {"title": plan.title, "owner": plan.owner, "errors": [], "nodes": nodes, "cli": cli,
+            "critical": paths, "recent": list(reversed(recent)),
+            "updated": time.strftime("%H:%M:%S")}
+
+
+class State:
+    def __init__(self, path: Path, interval: float):
+        self.path = path
+        self.interval = interval
+        self.data: dict = {"nodes": [], "errors": [], "title": "loading"}
+        self.notified: set[str] = set()
+        self.lock = threading.Lock()
+
+    def refresh_forever(self) -> None:
+        first = True
+        while True:
+            try:
+                data = snapshot(self.path)
+            except Exception as exc:  # keep serving the last good state
+                data = {**self.data, "errors": [f"{type(exc).__name__}: {exc}"]}
+            with self.lock:
+                self.data = data
+            turn = {n["id"] for n in data.get("nodes", []) if n["your_turn"]}
+            new = turn - self.notified
+            if new and not first:
+                self.notify(data, new)
+            self.notified = turn
+            first = False
+            time.sleep(self.interval)
+
+    def notify(self, data: dict, new: set[str]) -> None:
+        if not shutil.which("notify-send"):
+            return
+        by_id = {n["id"]: n for n in data["nodes"]}
+        for key in sorted(new):
+            node = by_id[key]
+            verb = "Accept" if node["state"] == "review" else "Your turn"
+            subprocess.run(["notify-send", "-a", "work-dag", f"{verb}: {node['title']}",
+                            node["link"] or node["done_when"]], check=False)
+
+
+def make_handler(state: State):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path.startswith("/state"):
+                with state.lock:
+                    body = json.dumps(state.data, ensure_ascii=False).encode()
+                kind = "application/json"
+            elif self.path in {"/", "/index.html"}:
+                body = PAGE.encode()
+                kind = "text/html; charset=utf-8"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):  # noqa: A002 - quiet the access log
+            pass
+
+    return Handler
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--interval", type=float, default=5)
+    args = parser.parse_args()
+    state = State(args.plan.resolve(), args.interval)
+    threading.Thread(target=state.refresh_forever, daemon=True).start()
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(state))
+    print(f"work-dag dashboard: http://{args.host}:{args.port}/", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

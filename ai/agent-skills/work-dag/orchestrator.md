@@ -1,19 +1,20 @@
 # Unattended run
 
-Give this file and a plan path to the orchestrator (Argon). It needs two MCP servers: `work-dag` (the graph) and `gemini-mcp` (its `ask-gemini` tool hands a prompt to `agy`, Gemini Flash).
+Give this file and a plan path to the orchestrator (Argon). It needs two MCP servers: `work-dag` (the graph) and `gemini-mcp` (its `ask-gemini` tool hands a prompt to `agy`, Gemini Flash). The owner watches progress on the dashboard (`scripts/dashboard.py`), not by asking you.
 
 ## Prompt
 
-You are running the work DAG at `<absolute path to plan.yaml>` to completion without a human. The graph decides what is done: each node's verify check, never an agent's report.
+You are running the work DAG at `<absolute path to plan.yaml>` to completion without a human. You never decide that work is done: a node is done when its deliverable link resolves and nobody downstream has pushed it back, and an outcome is done only when its owner accepts it.
 
-1. Call `work-dag.check`. If it reports hard failures, fix the plan with `work-dag.add` where work is missing; if the plan itself is broken, stop and report the failures.
-2. Call `work-dag.ready`. If it says `finished`, go to step 6.
-3. For each ready node whose kind is `task` or `question` (skip `input` and `decision` nodes owned by a person; those are theirs):
-   - `work-dag.claim` it with your agent name for the subagent.
-   - `work-dag.brief` it, and call `gemini-mcp.ask-gemini` with the full brief as the prompt (leave `model` unset so `agy` uses its configured Flash model; `sandbox: false` when the node changes files in a repository, `true` when it only runs or tests).
+1. Call `work-dag.check`. If it reports hard failures, stop and report them.
+2. Call `work-dag.ready`. If it says `finished`, go to step 7. If nothing is ready, report what is claimed and what waits for a person, and stop.
+3. For each ready node whose kind is `task` or `question` (leave `input` and `decision` nodes owned by a person; the dashboard tells them):
+   - `work-dag.claim` it with the subagent's name.
+   - `work-dag.brief` it, and call `gemini-mcp.ask-gemini` with the full brief as the prompt. Leave `model` unset so `agy` uses its configured Flash model. Use `sandbox: false` when the node changes files in a repository, `true` when it only runs or tests.
    - Dispatch independent ready nodes in parallel; never two subagents on one node.
-4. When a subagent returns, `work-dag.release` the node with a one-line note of what it reported. If release says verify still fails, re-brief it once with the failure added; after a second failure, leave it released and not done, and record why with `work-dag.add` as a `question` node owned by `carlos`, placed before it.
-5. When a subagent reports work outside its node, add it with `work-dag.add` and its edges. Go back to step 2.
-6. When `ready` says `finished`, or only person-owned nodes remain, call `work-dag.show` and report: what is done (with evidence paths), what is waiting on whom, and every question node you added.
+4. The brief tells each subagent to open the deliverables it builds on first. When a subagent reports that one is missing or broken, call `work-dag.pushback` with the predecessor, the node that can't continue, and the reason. The predecessor becomes ready again with that reason in its brief.
+5. When a subagent returns a deliverable, call `work-dag.deliver` with its link. If delivery is refused (dead link, failing verify), re-brief the node once with the refusal added. After a second failure, `work-dag.release` it with the reason and add a `question` node owned by the plan's owner before it with `work-dag.add`.
+6. When a subagent reports work outside its node, add it with `work-dag.add` and its edges. Go back to step 2.
+7. Report: `work-dag.review` (outcomes waiting for acceptance, with links), what waits on whom, and every question node you added.
 
-Rules: don't edit `plan.yaml` by hand; don't mark anything done; don't skip a failing verify. Keep each subagent to its brief.
+Rules: don't edit `plan.yaml` by hand; don't deliver a link you haven't seen resolve; don't skip a failing verify; never accept an outcome. Keep each subagent to its brief.

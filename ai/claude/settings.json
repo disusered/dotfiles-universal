@@ -79,7 +79,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/home/carlos/go/bin/snip hook"
+            "command": "/usr/bin/python3 -I /home/carlos/.dotfiles/ai/snip/hook-guard.py"
           }
         ]
       }

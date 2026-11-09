@@ -37,16 +37,30 @@ TOOLS = [
     tool("claim", "Record that an agent is working on a ready node, so no one else takes it.",
          {"id": NODE, "agent": {"type": "string", "description": "Who is working on it"}},
          ["id", "agent"]),
-    tool("release", "End a claim when the agent returns. The node's verify check, not the agent's "
-                    "report, decides whether it is done. Lists what became ready.",
-         {"id": NODE, "note": {"type": "string", "description": "What the agent reported"}},
-         ["id"]),
+    tool("deliver", "Hand in a node's deliverable: a link (file path or URL) that opens the work "
+                    "itself. Refused if the link does not resolve. Ends the claim and lists what "
+                    "became ready. Outcomes (sinks) then wait for the owner's acceptance.",
+         {"id": NODE,
+          "link": {"type": "string", "description": "Path or URL of the deliverable itself"},
+          "note": {"type": "string", "description": "One line on what was produced"}},
+         ["id", "link"]),
+    tool("pushback", "A node cannot build on its predecessor's deliverable (missing, broken, or not "
+                     "what it claims). Reopens the predecessor with the reason, and releases the "
+                     "node that pushed back until the predecessor is delivered again.",
+         {"id": {"type": "string", "description": "The predecessor being sent back"},
+          "by": {"type": "string", "description": "The node that cannot continue"},
+          "reason": {"type": "string", "description": "What is missing or wrong"}},
+         ["id", "by", "reason"]),
+    tool("release", "Give a claimed node back undelivered, with a note on why.",
+         {"id": NODE, "note": {"type": "string"}}, ["id"]),
+    tool("review", "Outcomes delivered and waiting for the owner's acceptance, with their links. "
+                   "Acceptance is the owner's alone and is not available here."),
     tool("add", "Add work found along the way as a new node.",
          {"id": NODE,
           "title": {"type": "string"},
           "done_when": {"type": "string", "description": "Checkable statement of done"},
-          "verify": {"type": "string", "description": "Shell command run in the plan folder; "
-                     "exit 0 means done. Default: evidence/<id>.md exists and is not empty"},
+          "verify": {"type": "string", "description": "Optional extra check run in the plan "
+                     "folder on top of the deliverable link; exit 0 means it passes"},
           "kind": {"type": "string", "enum": sorted(dag.KINDS)},
           "owner": {"type": "string", "description": "Required for input and decision"},
           "brief": {"type": "string", "description": "Context the builder needs"},
@@ -81,8 +95,16 @@ def call(name: str, args: dict) -> tuple[int, str]:
         return dag.do_brief(plan, args["id"])
     if name == "claim":
         return dag.do_claim(plan, args["id"], args.get("agent") or "unknown")
+    if name == "deliver":
+        return dag.do_deliver(plan, args["id"], args["link"], args.get("note"))
+    if name == "pushback":
+        if args.get("by") not in plan.nodes:
+            return 1, f"unknown node {args.get('by')!r}"
+        return dag.do_pushback(plan, args["id"], args["by"], args["reason"])
     if name == "release":
         return dag.do_release(plan, args["id"], args.get("note"))
+    if name == "review":
+        return dag.do_review(plan)
     return 1, f"unknown tool {name!r}"
 
 

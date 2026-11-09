@@ -1,22 +1,33 @@
 #!/usr/bin/env python3
 """Work DAG: plan.yaml holds the work and its order; nothing about state is stored there.
 
-Done is computed every time by running each node's `verify` command (exit 0 = its done
-condition holds). Ready means not done and every predecessor done; blocked is the rest.
-A sink is a node nothing depends on. While an agent works on a node, the harness records
-a claim in runs.jsonl next to the plan; claims are run facts, never graph facts.
+What happens to the work is an append-only event log, runs.jsonl, next to the plan:
+claims, deliveries (with a link to the deliverable), pushbacks from the node that builds on
+it, and acceptances by the owner. Every state is computed from the plan plus that log:
+
+  delivered  the latest delivery's link resolves (a file that exists or a URL that answers),
+             no pushback came after it, and the node's own `verify` (if any) exits 0
+  done       delivered; for a sink, also accepted by the plan's owner after that delivery
+  ready      not done, not claimed, every predecessor done
+  blocked    the rest
 
 Usage: dag.py <plan.yaml> <verb> [id] [options]
 
-  check                 validate the graph (exit 1 on a hard failure)
-  ready                 nodes that are not done, whose predecessors are done, and that nobody has claimed
-  show                  every node in dependency order with its state, and the critical path to each sink
-  brief <id>            a self-contained brief for whoever builds the node
-  claim <id> --agent A  record that agent A is working on a ready node
-  release <id>          end the claim (whether or not verify now passes)
+  check                          validate the graph (exit 1 on a hard failure)
+  ready                          the dispatch list
+  show                           every node with its state, and the critical path to each sink
+  brief <id>                     a self-contained brief for whoever builds the node
+  claim <id> --agent A           an agent takes a ready node
+  deliver <id> --link L [--note N]
+                                 hand in the deliverable; ends the claim
+  pushback <id> --by B --reason R
+                                 node B can't build on <id>'s deliverable; reopens <id>
+  release <id> [--note N]        give a node back undelivered; ends the claim
+  review                         delivered sinks waiting for the owner's acceptance, with links
+  accept <id>                    the owner accepts a delivered sink (people only; not on MCP)
   add <id> --title T --done-when D [--verify CMD] [--kind K] [--owner O] [--brief B]
-           [--after X Y] [--before Z]
-                        add work found along the way
+           [--after X ...] [--before Z ...]
+                                 add work found along the way
 """
 
 from __future__ import annotations
@@ -28,6 +39,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,39 +49,131 @@ import yaml
 KINDS = {"task", "input", "decision", "question"}
 REQUIRED = ("title", "kind", "done_when")
 VERIFY_TIMEOUT = 120
+URL_TIMEOUT = 15
+
+
+def link_resolves(link: str, root: Path) -> bool:
+    if link.startswith(("http://", "https://")):
+        for method in ("HEAD", "GET"):
+            try:
+                req = urllib.request.Request(link, method=method,
+                                             headers={"User-Agent": "work-dag"})
+                with urllib.request.urlopen(req, timeout=URL_TIMEOUT) as resp:
+                    if resp.status < 400:
+                        return True
+            except Exception:
+                continue
+        return False
+    path = Path(os.path.expanduser(link))
+    if not path.is_absolute():
+        path = root / path
+    return path.is_dir() or (path.is_file() and path.stat().st_size > 0)
 
 
 class Plan:
     def __init__(self, path: Path):
         self.path = path.resolve()
         self.root = self.path.parent
-        data = yaml.safe_load(self.path.read_text()) or {}
-        self.data = data
-        self.title = data.get("title", "")
-        self.nodes: dict[str, dict] = data.get("nodes") or {}
+        self.data = yaml.safe_load(self.path.read_text()) or {}
+        self.title = self.data.get("title", "")
+        self.owner = self.data.get("owner", "carlos")
+        self.nodes: dict[str, dict] = self.data.get("nodes") or {}
         for node in self.nodes.values():
             node.setdefault("after", [])
-        self._done: dict[str, bool] = {}
+        self.events = self._read_events()
+        self._delivered: dict[str, bool] = {}
 
-    # --- derived facts -------------------------------------------------
+    # --- the log ---------------------------------------------------------
 
-    def verify_cmd(self, key: str) -> str:
-        return self.nodes[key].get("verify") or f"test -s evidence/{key}.md"
+    def _read_events(self) -> list[dict]:
+        log = self.root / "runs.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(raw) for raw in log.read_text().splitlines() if raw.strip()]
+
+    def history(self, key: str) -> list[dict]:
+        return [e for e in self.events if e.get("node") == key]
+
+    def latest_delivery(self, key: str) -> dict | None:
+        """The current delivery: the last one, unless a pushback came after it."""
+        current = None
+        for event in self.history(key):
+            if event["event"] == "deliver":
+                current = event
+            elif event["event"] == "pushback":
+                current = None
+        return current
+
+    def pushbacks_since_delivery(self, key: str) -> list[dict]:
+        out: list[dict] = []
+        for event in self.history(key):
+            if event["event"] == "deliver":
+                out = []
+            elif event["event"] == "pushback":
+                out.append(event)
+        return out
+
+    def claims(self) -> dict[str, dict]:
+        live: dict[str, dict] = {}
+        for event in self.events:
+            if event["event"] == "claim":
+                live[event["node"]] = event
+            elif event["event"] in {"deliver", "release"}:
+                live.pop(event["node"], None)
+        return live
+
+    def accepted(self, key: str) -> bool:
+        delivery = self.latest_delivery(key)
+        if not delivery:
+            return False
+        after = False
+        for event in self.history(key):
+            if event is delivery:
+                after = True
+            elif after and event["event"] == "accept":
+                return True
+        return False
+
+    # --- derived facts ---------------------------------------------------
+
+    def is_sink(self, key: str) -> bool:
+        return not self.successors()[key]
+
+    def delivered(self, key: str) -> bool:
+        if key not in self._delivered:
+            delivery = self.latest_delivery(key)
+            ok = bool(delivery) and link_resolves(delivery["link"], self.root)
+            if ok and self.nodes[key].get("verify"):
+                try:
+                    proc = subprocess.run(
+                        self.nodes[key]["verify"], shell=True, cwd=self.root,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=VERIFY_TIMEOUT, env={**os.environ, "DAG_VERIFYING": "1"},
+                    )
+                    ok = proc.returncode == 0
+                except subprocess.TimeoutExpired:
+                    ok = False
+            self._delivered[key] = ok
+        return self._delivered[key]
 
     def done(self, key: str) -> bool:
-        if key not in self._done:
-            try:
-                # A verify may itself call dag.py; DAG_VERIFYING stops it from running
-                # verifies again, so a plan can never recurse into its own checks.
-                proc = subprocess.run(
-                    self.verify_cmd(key), shell=True, cwd=self.root,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    timeout=VERIFY_TIMEOUT, env={**os.environ, "DAG_VERIFYING": "1"},
-                )
-                self._done[key] = proc.returncode == 0
-            except subprocess.TimeoutExpired:
-                self._done[key] = False
-        return self._done[key]
+        if not self.delivered(key):
+            return False
+        return self.accepted(key) if self.is_sink(key) else True
+
+    def ready(self, key: str) -> bool:
+        return (not self.done(key) and key not in self.claims()
+                and not (self.is_sink(key) and self.delivered(key))
+                and all(self.done(p) for p in self.nodes[key]["after"]))
+
+    def state(self, key: str) -> str:
+        if self.done(key):
+            return "done"
+        if self.delivered(key):
+            return "review"
+        if key in self.claims():
+            return "claimed"
+        return "ready" if self.ready(key) else "blocked"
 
     def successors(self) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {key: [] for key in self.nodes}
@@ -78,32 +182,6 @@ class Plan:
                 if pred in out:
                     out[pred].append(key)
         return out
-
-    def claims(self) -> dict[str, dict]:
-        """Live claims: the last event per node is a claim."""
-        log = self.root / "runs.jsonl"
-        live: dict[str, dict] = {}
-        if not log.exists():
-            return live
-        for raw in log.read_text().splitlines():
-            if not raw.strip():
-                continue
-            event = json.loads(raw)
-            if event.get("event") == "claim":
-                live[event["node"]] = event
-            elif event.get("event") == "release":
-                live.pop(event["node"], None)
-        return live
-
-    def ready(self, key: str) -> bool:
-        return not self.done(key) and all(self.done(p) for p in self.nodes[key]["after"])
-
-    def state(self, key: str, claims: dict) -> str:
-        if self.done(key):
-            return "done"
-        if key in claims:
-            return "claimed"
-        return "ready" if self.ready(key) else "blocked"
 
     def topo(self) -> list[str]:
         order: list[str] = []
@@ -140,7 +218,7 @@ class Plan:
 
         return longest(sink)
 
-    # --- validation ----------------------------------------------------
+    # --- validation ------------------------------------------------------
 
     def find_cycle(self) -> list[str] | None:
         state: dict[str, int] = {}
@@ -179,9 +257,9 @@ class Plan:
                 hard.append(f"{key}: kind {node['kind']!r} is not one of {sorted(KINDS)}")
             if node.get("kind") in {"input", "decision"} and not node.get("owner"):
                 hard.append(f"{key}: an {node['kind']} needs an owner")
-            for stray in ("status", "result", "done_at", "doing_at"):
+            for stray in ("status", "result", "link", "done_at", "doing_at"):
                 if stray in node:
-                    hard.append(f"{key}: {stray!r} is state; plan.yaml holds only work and order")
+                    hard.append(f"{key}: {stray!r} is state; it belongs in runs.jsonl, not the plan")
             for pred in node["after"]:
                 if pred not in self.nodes:
                     hard.append(f"{key}: comes after unknown node {pred!r}")
@@ -200,15 +278,14 @@ class Plan:
         for key, node in self.nodes.items():
             if not node["after"] and not succ[key]:
                 soft.append(f"{key} is isolated: nothing before it and nothing after it")
-            if self.done(key):
-                undone = [p for p in node["after"] if not self.done(p)]
-                if undone:
-                    soft.append(f"{key} verifies as done before {', '.join(undone)}: "
-                                "its done condition is too weak, or the edge is wrong")
+            delivery = self.latest_delivery(key)
+            if delivery and not self.delivered(key):
+                soft.append(f"{key}: its deliverable {delivery['link']} does not resolve "
+                            "or its verify fails")
         return hard, soft
 
 
-# --- locked writes -----------------------------------------------------
+# --- writes ----------------------------------------------------------------
 
 @contextmanager
 def locked(root: Path):
@@ -220,7 +297,7 @@ def locked(root: Path):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def append_run(root: Path, event: dict) -> None:
+def log_event(root: Path, event: dict) -> None:
     event["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with open(root / "runs.jsonl", "a") as handle:
         handle.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -234,7 +311,7 @@ def save_plan(plan: Plan) -> None:
     os.replace(tmp, plan.path)
 
 
-# --- verbs (each returns (exit code, text)) -----------------------------
+# --- verbs: each returns (exit code, text) -----------------------------------
 
 def describe(plan: Plan, key: str) -> str:
     node = plan.nodes[key]
@@ -254,26 +331,33 @@ def do_check(plan: Plan) -> tuple[int, str]:
 
 
 def do_ready(plan: Plan) -> tuple[int, str]:
-    claims = plan.claims()
-    ready = [k for k in plan.topo() if plan.ready(k) and k not in claims]
-    if not ready:
-        sinks = [k for k, v in plan.successors().items() if not v]
-        if all(plan.done(s) for s in sinks):
-            return 0, "finished: every sink is done"
-        return 0, "nothing ready" + (f"; claimed: {', '.join(claims)}" if claims else "")
-    return 0, "\n".join(describe(plan, k) for k in ready)
+    ready = [k for k in plan.topo() if plan.ready(k)]
+    if ready:
+        return 0, "\n".join(describe(plan, k) for k in ready)
+    sinks = [k for k in plan.nodes if plan.is_sink(k)]
+    if all(plan.done(s) for s in sinks):
+        return 0, "finished: every sink is accepted"
+    waiting = [s for s in sinks if plan.delivered(s) and not plan.done(s)]
+    claims = list(plan.claims())
+    parts = ["nothing ready"]
+    if claims:
+        parts.append(f"claimed: {', '.join(claims)}")
+    if waiting:
+        parts.append(f"waiting for {plan.owner}'s acceptance: {', '.join(waiting)}")
+    return 0, "; ".join(parts)
 
 
 def do_show(plan: Plan) -> tuple[int, str]:
-    claims = plan.claims()
     lines = []
     for key in plan.topo():
         node = plan.nodes[key]
         after = f"  after: {', '.join(node['after'])}" if node["after"] else ""
-        lines.append(f"[{plan.state(key, claims):7}] {describe(plan, key)}{after}")
+        delivery = plan.latest_delivery(key)
+        link = f"  -> {delivery['link']}" if delivery and plan.delivered(key) else ""
+        lines.append(f"[{plan.state(key):7}] {describe(plan, key)}{after}{link}")
     lines.append("")
-    for key, succ in plan.successors().items():
-        if not succ:
+    for key in plan.nodes:
+        if plan.is_sink(key):
             path = plan.critical_path(key)
             lines.append(f"critical path to {key}: {' -> '.join(path) if path else 'done'}")
     return 0, "\n".join(lines)
@@ -282,62 +366,111 @@ def do_show(plan: Plan) -> tuple[int, str]:
 def do_brief(plan: Plan, key: str) -> tuple[int, str]:
     node = plan.nodes[key]
     succ = plan.successors()[key]
-    verify = plan.verify_cmd(key)
     out = [f"# {node['title']}", ""]
     if plan.title:
         out += [f"Part of: {plan.title} (plan: {plan.path})", ""]
-    out += ["## Done when", node["done_when"].strip(), "",
-            "## How it is checked",
-            f"From `{plan.root}`, this must exit 0: `{verify}`"]
-    if not node.get("verify"):
-        out.append(f"Write the evidence to `{plan.root}/evidence/{key}.md`: what was produced, "
-                   "where it lives, and how you confirmed the done condition holds.")
-    out.append("")
+    out += ["## Done when", node["done_when"].strip(), ""]
     if node.get("brief"):
         out += ["## Context", node["brief"].strip(), ""]
+    pushbacks = plan.pushbacks_since_delivery(key)
+    if pushbacks:
+        out.append("## Sent back")
+        out += [f"- by {p['by']}: {p['reason']}" for p in pushbacks]
+        out.append("")
     if node["after"]:
-        out.append("## Builds on")
+        out.append("## Builds on (open each one before you start)")
         for pred in node["after"]:
-            evidence = plan.root / "evidence" / f"{pred}.md"
-            note = f" Evidence: {evidence}" if evidence.exists() else ""
-            out.append(f"- {describe(plan, pred)}.{note}")
+            delivery = plan.latest_delivery(pred)
+            link = delivery["link"] if delivery else "no deliverable"
+            out.append(f"- {describe(plan, pred)}: {link}")
+        out += ["",
+                "If any of these is missing, broken or not what its title says, you cannot "
+                "continue: push it back with `pushback <id> --by "
+                f"{key} --reason \"...\"` and stop. That reopens it."]
         out.append("")
     if succ:
         out += ["## Unblocks"] + [f"- {describe(plan, s)}" for s in succ] + [""]
     if not plan.ready(key):
-        out += ["## Not ready", "This node is done or a predecessor is not. Do not start it.", ""]
+        out += ["## Not ready", "This node is not ready (done, claimed, or waiting on a "
+                "predecessor). Do not start it.", ""]
     out += [
         "## Scope",
         "Do only what the done condition needs. Other work you find is not yours: add it with "
-        "the work-dag `add` tool (or `dag.py add`) and keep going.",
+        "`add` and keep going.",
         "",
-        "## Report back",
-        "Produce the work and make the check above pass. The check decides whether the node is "
-        "done, not your message. If you can't, say what stopped you.",
+        "## Deliver",
+        f"Hand in a link to the deliverable itself: `deliver {key} --link <path or URL>`. The "
+        "link must open the work (a file, a commit, a page), not a note about it. A missing or "
+        "dead link is not done.",
     ]
+    if node.get("verify"):
+        out.append(f"It must also pass, from {plan.root}: `{node['verify']}`")
+    if plan.is_sink(key):
+        out.append(f"This is an outcome: {plan.owner} accepts it after you deliver.")
     return 0, "\n".join(out)
 
 
 def do_claim(plan: Plan, key: str, agent: str) -> tuple[int, str]:
     with locked(plan.root):
-        claims = plan.claims()
-        if key in claims:
-            return 1, f"{key} is already claimed by {claims[key].get('agent')}"
+        plan = Plan(plan.path)
+        if key in plan.claims():
+            return 1, f"{key} is already claimed by {plan.claims()[key].get('agent')}"
         if not plan.ready(key):
-            return 1, f"{key} is not ready"
-        append_run(plan.root, {"event": "claim", "node": key, "agent": agent})
+            return 1, f"{key} is not ready ({plan.state(key)})"
+        log_event(plan.root, {"event": "claim", "node": key, "agent": agent})
     return 0, f"claimed {describe(plan, key)} for {agent}"
+
+
+def do_deliver(plan: Plan, key: str, link: str, note: str | None) -> tuple[int, str]:
+    if not link_resolves(link, plan.root):
+        return 1, f"{link} does not resolve; nothing was delivered"
+    with locked(plan.root):
+        log_event(plan.root, {"event": "deliver", "node": key, "link": link, "note": note or ""})
+    plan = Plan(plan.path)
+    if not plan.delivered(key):
+        return 1, f"{key}: delivered {link}, but its verify fails, so it is not done"
+    lines = [f"delivered {key}: {link}"]
+    if plan.is_sink(key):
+        lines.append(f"waiting for {plan.owner}'s acceptance")
+    lines += [f"now ready: {describe(plan, s)}" for s in plan.successors()[key] if plan.ready(s)]
+    return 0, "\n".join(lines)
+
+
+def do_pushback(plan: Plan, key: str, by: str, reason: str) -> tuple[int, str]:
+    if by not in plan.nodes or key not in plan.nodes[by]["after"]:
+        return 1, f"{by} does not build on {key}; only a successor can push back"
+    with locked(plan.root):
+        log_event(plan.root, {"event": "pushback", "node": key, "by": by, "reason": reason})
+        for later in [by]:
+            if later in Plan(plan.path).claims():
+                log_event(plan.root, {"event": "release", "node": later,
+                                      "note": f"waiting on {key}: {reason}"})
+    return 0, f"{key} reopened by {by}: {reason}"
 
 
 def do_release(plan: Plan, key: str, note: str | None) -> tuple[int, str]:
     with locked(plan.root):
-        append_run(plan.root, {"event": "release", "node": key, "note": note or ""})
-    plan._done.clear()
-    state = "done" if plan.done(key) else "not done"
-    newly = [s for s in plan.successors()[key] if plan.ready(s)]
-    lines = [f"released {key}: verify says {state}"]
-    lines += [f"now ready: {describe(plan, s)}" for s in newly]
-    return 0, "\n".join(lines)
+        log_event(plan.root, {"event": "release", "node": key, "note": note or ""})
+    return 0, f"released {key} undelivered"
+
+
+def do_review(plan: Plan) -> tuple[int, str]:
+    waiting = [k for k in plan.topo()
+               if plan.is_sink(k) and plan.delivered(k) and not plan.accepted(k)]
+    if not waiting:
+        return 0, "nothing waiting for acceptance"
+    return 0, "\n".join(f"{describe(plan, k)}\n  {(plan.latest_delivery(k) or {}).get('link')}"
+                        for k in waiting)
+
+
+def do_accept(plan: Plan, key: str) -> tuple[int, str]:
+    if not plan.is_sink(key):
+        return 1, f"{key} is not an outcome; its successors accept it by building on it"
+    if not plan.delivered(key):
+        return 1, f"{key} has no deliverable that resolves; nothing to accept"
+    with locked(plan.root):
+        log_event(plan.root, {"event": "accept", "node": key, "by": plan.owner})
+    return 0, f"accepted {key}"
 
 
 def do_add(path: Path, key: str, fields: dict) -> tuple[int, str]:
@@ -363,14 +496,21 @@ def do_add(path: Path, key: str, fields: dict) -> tuple[int, str]:
     return 0, f"added {describe(plan, key)}"
 
 
+VERBS_WITH_ID = {"brief", "claim", "deliver", "pushback", "release", "accept", "add"}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("plan", type=Path)
-    parser.add_argument("verb", choices=["check", "ready", "show", "brief", "claim", "release", "add"])
+    parser.add_argument("verb", choices=["check", "ready", "show", "brief", "claim", "deliver",
+                                         "pushback", "release", "review", "accept", "add"])
     parser.add_argument("id", nargs="?")
     parser.add_argument("--agent", default="unknown")
+    parser.add_argument("--link")
     parser.add_argument("--note")
+    parser.add_argument("--by")
+    parser.add_argument("--reason")
     parser.add_argument("--title")
     parser.add_argument("--kind")
     parser.add_argument("--done-when")
@@ -381,8 +521,12 @@ def main() -> int:
     parser.add_argument("--before", nargs="*", default=[])
     args = parser.parse_args()
 
-    if args.verb in {"brief", "claim", "release", "add"} and not args.id:
+    if args.verb in VERBS_WITH_ID and not args.id:
         parser.error(f"{args.verb} needs a node id")
+    if args.verb == "deliver" and not args.link:
+        parser.error("deliver needs --link")
+    if args.verb == "pushback" and not (args.by and args.reason):
+        parser.error("pushback needs --by and --reason")
     if args.verb == "add":
         code, text = do_add(args.plan, args.id, {
             "title": args.title, "kind": args.kind, "done_when": args.done_when,
@@ -391,8 +535,7 @@ def main() -> int:
     else:
         plan = Plan(args.plan)
         if args.verb != "check":
-            hard = plan.structural()
-            if hard:
+            if plan.structural():
                 print("the graph has hard failures; run check", file=sys.stderr)
                 return 1
             if args.id and args.id not in plan.nodes:
@@ -404,7 +547,11 @@ def main() -> int:
             "show": lambda: do_show(plan),
             "brief": lambda: do_brief(plan, args.id),
             "claim": lambda: do_claim(plan, args.id, args.agent),
+            "deliver": lambda: do_deliver(plan, args.id, args.link, args.note),
+            "pushback": lambda: do_pushback(plan, args.id, args.by, args.reason),
             "release": lambda: do_release(plan, args.id, args.note),
+            "review": lambda: do_review(plan),
+            "accept": lambda: do_accept(plan, args.id),
         }[args.verb]()
     print(text, file=sys.stdout if code == 0 else sys.stderr)
     return code

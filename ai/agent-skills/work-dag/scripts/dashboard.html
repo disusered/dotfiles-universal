@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Work DAG</title>
+<style>
+:root{
+  --bg:#f7f7f5; --panel:#ffffff; --fg:#1d1d1b; --mute:#6b6b66; --line:#d9d9d4;
+  --done:#2f7d4f; --review:#b7791f; --claimed:#2b6cb0; --ready:#1d1d1b; --blocked:#a3a39c;
+  --turn:#c2410c; --edge:#c9c9c2; --edge-hot:#2b6cb0;
+  --f:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:ui-monospace,"JetBrains Mono",monospace;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#141413; --panel:#1d1d1b; --fg:#ecebe6; --mute:#9a9992; --line:#33332f;
+  --done:#5fbf86; --review:#e0a64a; --claimed:#6aa6e8; --ready:#ecebe6; --blocked:#5d5d57;
+  --turn:#f0884e; --edge:#3a3a36; --edge-hot:#6aa6e8;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 var(--f)}
+header{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;padding:16px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:18px;margin:0}
+.meta{color:var(--mute);font-size:12px}
+.counts{display:flex;gap:14px;flex-wrap:wrap;font-size:12px}
+.counts b{font-variant-numeric:tabular-nums}
+main{padding:16px 20px 40px}
+section{margin-bottom:28px}
+h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:0 0 10px}
+.turn{display:flex;flex-direction:column;gap:8px}
+.turn .item{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--turn);border-radius:6px;padding:10px 12px}
+.turn .item b{display:block}
+.turn .empty{color:var(--mute)}
+a{color:var(--claimed)}
+code{font:12px var(--mono);user-select:all}
+.graph{position:relative;overflow-x:auto;padding-bottom:8px}
+.cols{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(220px,260px);gap:40px;align-items:start;z-index:1}
+.col{display:flex;flex-direction:column;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--blocked);border-radius:6px;padding:8px 10px;cursor:default}
+.card .id{font:12px var(--mono);color:var(--mute)}
+.card .t{margin:2px 0 4px}
+.card .s{font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600}
+.card a{color:inherit;word-break:break-all;font-size:12px}
+.card .pb{font-size:12px;color:var(--turn)}
+.card.done{border-left-color:var(--done)} .card.done .s{color:var(--done)}
+.card.review{border-left-color:var(--review)} .card.review .s{color:var(--review)}
+.card.claimed{border-left-color:var(--claimed)} .card.claimed .s{color:var(--claimed)}
+.card.ready{border-left-color:var(--ready)} .card.ready .s{color:var(--ready)}
+.card.blocked{opacity:.7} .card.blocked .s{color:var(--mute)}
+.card.turn-me{box-shadow:0 0 0 2px var(--turn)}
+.card.sink .id::after{content:" · outcome";color:var(--mute)}
+.card.dim{opacity:.25}
+svg.edges{position:absolute;inset:0;pointer-events:none;z-index:0;overflow:visible}
+svg.edges path{fill:none;stroke:var(--edge);stroke-width:1.5}
+svg.edges path.hot{stroke:var(--edge-hot);stroke-width:2}
+.feed{font:12px var(--mono);color:var(--mute);margin:0;padding-left:18px}
+.errors{color:var(--turn)}
+@media (max-width:640px){header,main{padding-left:16px;padding-right:16px}}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Work DAG</h1>
+  <div class="counts" id="counts"></div>
+  <div class="meta" id="updated"></div>
+</header>
+<main>
+  <section><h2>Your turn</h2><div class="turn" id="turn"></div></section>
+  <section><h2>Graph</h2><div class="graph" id="graph"><svg class="edges" id="edges"></svg><div class="cols" id="cols"></div></div></section>
+  <section><h2>Recent activity</h2><ol class="feed" id="feed"></ol></section>
+  <div class="errors" id="errors"></div>
+</main>
+<script>
+const LABEL = {done:"done", review:"waiting for acceptance", claimed:"in progress", ready:"ready", blocked:"blocked"};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const linkHtml = l => !l ? "" : (/^https?:/.test(l) ? `<a href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a>` : `<a href="file://${esc(l)}">${esc(l)}</a>`);
+let last = "", hover = null, data = null;
+
+function render(d){
+  data = d;
+  document.getElementById("title").textContent = d.title || "Work DAG";
+  document.title = d.title || "Work DAG";
+  document.getElementById("updated").textContent = d.updated ? `updated ${d.updated}` : "";
+  document.getElementById("errors").innerHTML = (d.errors||[]).map(esc).join("<br>");
+  const n = d.nodes || [];
+  const count = s => n.filter(x => x.state === s).length;
+  document.getElementById("counts").innerHTML =
+    ["done","review","claimed","ready","blocked"].map(s => `<span>${LABEL[s]} <b>${count(s)}</b></span>`).join("");
+  const turn = n.filter(x => x.your_turn);
+  document.getElementById("turn").innerHTML = turn.length ? turn.map(x => `
+    <div class="item"><b>${x.state === "review" ? "Accept" : "Do"}: ${esc(x.title)}</b>
+    ${x.state === "review" ? linkHtml(x.link) + `<div class="meta">Accept: <code>${esc(d.cli)} accept ${esc(x.id)}</code></div>` : `<div class="meta">${esc(x.done_when)}</div><div class="meta">When done: <code>${esc(d.cli)} deliver ${esc(x.id)} --link &lt;path or URL&gt;</code></div>`}
+    </div>`).join("") : `<div class="empty">Nothing needs you right now.</div>`;
+  const depth = Math.max(0, ...n.map(x => x.depth));
+  const cols = Array.from({length: depth + 1}, () => []);
+  n.forEach(x => cols[x.depth].push(x));
+  document.getElementById("cols").innerHTML = cols.map(c => `<div class="col">${c.map(x => `
+    <div class="card ${x.state}${x.your_turn ? " turn-me" : ""}${x.sink ? " sink" : ""}" data-id="${esc(x.id)}" title="${esc(x.done_when)}">
+      <div class="id">${esc(x.id)}${x.owner ? " · " + esc(x.owner) : ""}</div>
+      <div class="t">${esc(x.title)}</div>
+      <div class="s">${LABEL[x.state]}${x.agent ? " · " + esc(x.agent) : ""}</div>
+      ${x.link && (x.state === "done" || x.state === "review") ? linkHtml(x.link) : ""}
+      ${(x.pushbacks||[]).map(p => `<div class="pb">sent back by ${esc(p.by)}: ${esc(p.reason)}</div>`).join("")}
+    </div>`).join("")}</div>`).join("");
+  document.getElementById("feed").innerHTML = (d.recent||[]).map(e =>
+    `<li>${esc((e.at||"").slice(11,19))} ${esc(e.event)} ${esc(e.node)}${e.agent ? " by " + esc(e.agent) : ""}${e.by ? " by " + esc(e.by) : ""}${e.link ? " → " + esc(e.link) : ""}${e.reason ? ": " + esc(e.reason) : ""}</li>`).join("");
+  document.querySelectorAll(".card").forEach(el => {
+    el.addEventListener("mouseenter", () => { hover = el.dataset.id; edges(); });
+    el.addEventListener("mouseleave", () => { hover = null; edges(); });
+  });
+  edges();
+}
+
+function related(id){
+  const byId = Object.fromEntries(data.nodes.map(x => [x.id, x]));
+  const kids = {}; data.nodes.forEach(x => x.after.forEach(p => (kids[p] ||= []).push(x.id)));
+  const out = new Set([id]);
+  const up = k => (byId[k]?.after||[]).forEach(p => { if(!out.has(p)){ out.add(p); up(p); } });
+  const down = k => (kids[k]||[]).forEach(c => { if(!out.has(c)){ out.add(c); down(c); } });
+  up(id); down(id); return out;
+}
+
+function edges(){
+  if(!data) return;
+  const graph = document.getElementById("graph"), svg = document.getElementById("edges");
+  const box = graph.getBoundingClientRect();
+  svg.setAttribute("width", graph.scrollWidth); svg.setAttribute("height", graph.scrollHeight);
+  const rel = hover ? related(hover) : null;
+  document.querySelectorAll(".card").forEach(el => el.classList.toggle("dim", !!rel && !rel.has(el.dataset.id)));
+  const pos = {};
+  document.querySelectorAll(".card").forEach(el => { const r = el.getBoundingClientRect();
+    pos[el.dataset.id] = {l: r.left - box.left + graph.scrollLeft, r: r.right - box.left + graph.scrollLeft, y: r.top - box.top + r.height/2}; });
+  svg.innerHTML = data.nodes.flatMap(x => x.after.map(p => {
+    const a = pos[p], b = pos[x.id]; if(!a || !b) return "";
+    const mx = (a.r + b.l) / 2, hot = rel && rel.has(p) && rel.has(x.id);
+    return `<path class="${hot ? "hot" : ""}" d="M${a.r},${a.y} C${mx},${a.y} ${mx},${b.y} ${b.l},${b.y}"/>`;
+  })).join("");
+}
+
+async function tick(){
+  try{
+    const res = await fetch("/state", {cache:"no-store"});
+    const text = await res.text();
+    if(text !== last){ last = text; render(JSON.parse(text)); }
+  }catch(e){ document.getElementById("updated").textContent = "dashboard server unreachable"; }
+}
+window.addEventListener("resize", edges);
+tick(); setInterval(tick, 3000);
+</script>
+</body>
+</html>
