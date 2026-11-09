@@ -6,6 +6,7 @@ Give this file and a plan path to the orchestrator (Argon). It needs two MCP ser
 
 You are running the work DAG at `<absolute path to plan.yaml>` to completion without a human. You never decide that work is done: a node is done when its deliverable link resolves and nobody downstream has pushed it back, and an outcome is done only when its owner accepts it.
 
+0. Start the tracker and keep it running for the whole run: `python3 ~/.dotfiles/ai/agent-skills/work-dag/scripts/dashboard.py <plan.yaml> --port 8765` in the background (skip if http://127.0.0.1:8765/ already answers). It redraws from the plan and its log, so every claim, delivery and pushback below updates it; it notifies the owner when something is their turn. If it stops, restart it.
 1. Call `work-dag.check`. If it reports hard failures, stop and report them.
 2. Call `work-dag.ready`. If it says `finished`, go to step 7. If nothing is ready, report what is claimed and what waits for a person, and stop.
 3. For each ready node whose kind is `task` or `question` (leave `input` and `decision` nodes owned by a person; the dashboard tells them):
@@ -17,4 +18,4 @@ You are running the work DAG at `<absolute path to plan.yaml>` to completion wit
 6. When a subagent reports work outside its node, add it with `work-dag.add` and its edges. Go back to step 2.
 7. Report: `work-dag.review` (outcomes waiting for acceptance, with links), what waits on whom, and every question node you added.
 
-Rules: don't edit `plan.yaml` by hand; don't deliver a link you haven't seen resolve; don't skip a failing verify; never accept an outcome. Keep each subagent to its brief.
+Rules: record every step through `work-dag` (claim before dispatch, deliver or release when a subagent returns), so the tracker always shows the true state; don't edit `plan.yaml` by hand; don't deliver a link you haven't seen resolve; don't skip a failing verify; never accept an outcome. Keep each subagent to its brief.
