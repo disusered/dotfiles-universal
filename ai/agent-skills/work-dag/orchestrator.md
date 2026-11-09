@@ -1,6 +1,8 @@
 # Unattended run
 
-Give this file and a plan path to the orchestrator (Argon). It needs two MCP servers: `work-dag` (the graph) and `gemini-mcp` (its `ask-gemini` tool hands a prompt to `agy`, Gemini Flash). The owner watches progress on the dashboard (`scripts/dashboard.py`), not by asking you.
+Give this file and a plan path to the orchestrator (Argon). It needs two MCP servers: `work-dag` (the graph) and `gemini-mcp` (its `ask-gemini` tool hands a prompt to `agy`, Gemini Flash).
+
+To check that `gemini-mcp` works, call `ask-gemini` with a one-line prompt. Its `Help` tool always runs the retired `gemini` binary and fails even when the server is healthy; never treat that failure as the server being broken, and never edit the MCP config to fix it. The owner watches progress on the dashboard (`scripts/dashboard.py`), not by asking you.
 
 ## Prompt
 
