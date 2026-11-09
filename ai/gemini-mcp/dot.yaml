@@ -6,20 +6,30 @@ linux[whoami.distro^="Arch"]:
       AGY="$HOME/.local/bin/agy"
       SIGN="$HOME/.dotfiles/tools/git/agents/antigravity.gitconfig"
 
+      # agy stops a job at GEMINI_MCP_TIMEOUT minus one minute; callers wait 90 minutes.
+      LIMIT_MIN=90
+
       # Claude Code keeps user-scope servers in ~/.claude.json, outside this repo.
-      if ! claude mcp get gemini-mcp >/dev/null 2>&1; then
+      if ! claude mcp get gemini-mcp 2>/dev/null | grep -q "GEMINI_MCP_TIMEOUT=$LIMIT_MIN"; then
+        claude mcp remove gemini-mcp --scope user >/dev/null 2>&1 || true
         claude mcp add gemini-mcp --scope user --transport stdio \
           -e GEMINI_MCP_BACKEND=agy -e "AGY_CLI_PATH=$AGY" -e "GIT_CONFIG_GLOBAL=$SIGN" \
+          -e "GEMINI_MCP_TIMEOUT=$LIMIT_MIN" \
           -- npx -y "$PKG"
       fi
 
-      # Pi and Pi Durable share ~/.pi/agent/mcp.json. Pi Durable abandons a tool call
-      # after 300 s, so agy stops at 280 s instead of running on unobserved.
+      # Pi and Pi Durable share ~/.pi/agent/mcp.json. `timeout` is the tool-call limit in
+      # seconds; terminal Pi defaults to 60 and Pi Durable to 300, both too short for agy.
       pi mcp add gemini-mcp \
         --env GEMINI_MCP_BACKEND=agy --env "AGY_CLI_PATH=$AGY" --env "GIT_CONFIG_GLOBAL=$SIGN" \
-        --env AGY_PRINT_TIMEOUT=280s \
+        --env "GEMINI_MCP_TIMEOUT=$LIMIT_MIN" \
         --description "Delegate a bounded prompt to the Antigravity CLI (agy, Gemini Flash)" \
         -- npx -y "$PKG"
+      pi_cfg="$HOME/.pi/agent/mcp.json"
+      tmp_cfg="$(mktemp)"
+      /usr/bin/jq --indent 2 --argjson t "$((LIMIT_MIN * 60))" '.mcpServers["gemini-mcp"].timeout = $t' "$pi_cfg" > "$tmp_cfg"
+      cat "$tmp_cfg" > "$pi_cfg"
+      rm -f "$tmp_cfg"
 
       # Pi Durable connects only the servers named in BRAIN_AGENT_MCP. The drop-in is
       # machine state (see utilities/brain-agent/README.md in Herding Cats); append once.

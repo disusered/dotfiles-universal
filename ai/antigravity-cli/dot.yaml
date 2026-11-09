@@ -20,7 +20,7 @@ linux|darwin:
         printf '{}\n' > "$mcp_cfg"
       fi
       tmp_mcp="$(mktemp)"
-      jq '
+      /usr/bin/jq '
         .mcpServers = ((.mcpServers // {})
           | del(.StitchMCP, ."iteramind-knowledge", ."okf-shared", ."xbol-knowledge")
           + {
@@ -56,6 +56,7 @@ linux|darwin:
               "args": ["-y", "gemini-mcp-tool@1.1.8"],
               "env": {
                 "GEMINI_MCP_BACKEND": "agy",
+                "GEMINI_MCP_TIMEOUT": "90",
                 "AGY_CLI_PATH": ($ENV.HOME + "/.local/bin/agy"),
                 "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/antigravity.gitconfig")
               }
@@ -76,7 +77,7 @@ linux|darwin:
       tmp_settings="$(mktemp)"
       # permissions.json is curated; grants the CLI persists locally are kept
       # unless retired. Multiline entries are dropped because the CLI rejects them.
-      jq --slurpfile managed "$HOME/.dotfiles/ai/antigravity-cli/permissions.json" '
+      /usr/bin/jq --slurpfile managed "$HOME/.dotfiles/ai/antigravity-cli/permissions.json" '
         $managed[0] as $m
         | def merged($k): ((.permissions[$k] // []) - $m.retire + $m[$k])
             | map(select(contains("\n") | not)) | unique;

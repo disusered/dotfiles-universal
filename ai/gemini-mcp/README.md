@@ -21,12 +21,19 @@ under the server name `gemini-mcp`, with:
 | `GEMINI_MCP_BACKEND` | `agy` | Use the Antigravity CLI, not the retired Gemini CLI |
 | `AGY_CLI_PATH` | `~/.local/bin/agy` | `agy` in zsh is a function; the server needs the binary |
 | `GIT_CONFIG_GLOBAL` | `tools/git/agents/antigravity.gitconfig` | Same signing identity the `agy` function sets |
-| `AGY_PRINT_TIMEOUT` | `280s` (Pi only) | Pi Durable abandons a tool call at 300 s |
+| `GEMINI_MCP_TIMEOUT` | `90` | Minutes per job; `agy` gets `--print-timeout` one minute less |
+
+Callers wait the same 90 minutes: Codex `tool_timeout_sec = 5400`, and Pi's
+`mcp.json` entry `"timeout": 5400`, which terminal Pi and Pi Durable both
+read (their defaults are 60 and 300 seconds). Measured on 2026-11-08 across
+344 `agy` tasks since 2026-10-18, counting only active time (gaps over five
+minutes are waits for approval): median 1.4 min, 95th percentile 21 min,
+longest 69 min. Whole Portal tasks took 27 to 69 minutes.
 
 | Harness | Where | How |
 | --- | --- | --- |
 | Claude Code | `~/.claude.json` (user scope) | `dot.yaml` install, `claude mcp add` |
-| Pi and Pi Durable | `~/.pi/agent/mcp.json` | `dot.yaml` install, `pi mcp add` |
+| Pi and Pi Durable | `~/.pi/agent/mcp.json` | `dot.yaml` install, `pi mcp add`, then `jq` sets `timeout` |
 | Pi Durable selection | `brain-agent.service.d/iteramind-mcp.conf` | `dot.yaml` appends `gemini-mcp` to `BRAIN_AGENT_MCP` |
 | Codex and ChatGPT | `ai/codex/config.toml` | tracked, linked |
 | OpenCode | `ai/opencode/opencode.json` | tracked, linked |
