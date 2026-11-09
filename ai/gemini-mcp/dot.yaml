@@ -1,0 +1,41 @@
+linux[whoami.distro^="Arch"]:
+  installs:
+    cmd: |
+      set -eu
+      PKG="gemini-mcp-tool@1.1.8"
+      AGY="$HOME/.local/bin/agy"
+      SIGN="$HOME/.dotfiles/tools/git/agents/antigravity.gitconfig"
+
+      # Claude Code keeps user-scope servers in ~/.claude.json, outside this repo.
+      if ! claude mcp get gemini-mcp >/dev/null 2>&1; then
+        claude mcp add gemini-mcp --scope user --transport stdio \
+          -e GEMINI_MCP_BACKEND=agy -e "AGY_CLI_PATH=$AGY" -e "GIT_CONFIG_GLOBAL=$SIGN" \
+          -- npx -y "$PKG"
+      fi
+
+      # Pi and Pi Durable share ~/.pi/agent/mcp.json. Pi Durable abandons a tool call
+      # after 300 s, so agy stops at 280 s instead of running on unobserved.
+      pi mcp add gemini-mcp \
+        --env GEMINI_MCP_BACKEND=agy --env "AGY_CLI_PATH=$AGY" --env "GIT_CONFIG_GLOBAL=$SIGN" \
+        --env AGY_PRINT_TIMEOUT=280s \
+        --description "Delegate a bounded prompt to the Antigravity CLI (agy, Gemini Flash)" \
+        -- npx -y "$PKG"
+
+      # Pi Durable connects only the servers named in BRAIN_AGENT_MCP. The drop-in is
+      # machine state (see utilities/brain-agent/README.md in Herding Cats); append once.
+      dropins="$HOME/.config/systemd/user/brain-agent.service.d"
+      current="$dropins/iteramind-mcp.conf"
+      if [ -f "$current" ]; then
+        if ! grep -q 'gemini-mcp' "$current"; then
+          sed -i '/^Environment=BRAIN_AGENT_MCP=/ s/$/,gemini-mcp/' "$current"
+          systemctl --user daemon-reload
+        fi
+      elif [ -d "$dropins" ] && [ ! -f "$dropins/gemini-mcp.conf" ]; then
+        printf '[Service]\nEnvironment=BRAIN_AGENT_MCP=brain-portal,xbol-knowledge,iteramind-knowledge,gemini-mcp\n' \
+          > "$dropins/gemini-mcp.conf"
+        systemctl --user daemon-reload
+      fi
+    depends:
+      - /ai/antigravity-cli
+      - /ai/pi
+      - /languages/javascript/node/latest

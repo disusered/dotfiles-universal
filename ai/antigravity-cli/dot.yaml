@@ -50,6 +50,15 @@ linux|darwin:
                 "GHIDRA_INSTALL_DIR": "/opt/ghidra",
                 "JAVA_HOME": "/usr/lib/jvm/java-21-openjdk"
               }
+            },
+            "gemini-mcp": {
+              "command": "npx",
+              "args": ["-y", "gemini-mcp-tool@1.1.8"],
+              "env": {
+                "GEMINI_MCP_BACKEND": "agy",
+                "AGY_CLI_PATH": ($ENV.HOME + "/.local/bin/agy"),
+                "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/antigravity.gitconfig")
+              }
             }
           }
         )
