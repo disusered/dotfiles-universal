@@ -59,10 +59,12 @@ class Plan:
     def done(self, key: str) -> bool:
         if key not in self._done:
             try:
+                # A verify may itself call dag.py; DAG_VERIFYING stops it from running
+                # verifies again, so a plan can never recurse into its own checks.
                 proc = subprocess.run(
                     self.verify_cmd(key), shell=True, cwd=self.root,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    timeout=VERIFY_TIMEOUT,
+                    timeout=VERIFY_TIMEOUT, env={**os.environ, "DAG_VERIFYING": "1"},
                 )
                 self._done[key] = proc.returncode == 0
             except subprocess.TimeoutExpired:
@@ -192,7 +194,7 @@ class Plan:
     def check(self) -> tuple[list[str], list[str]]:
         hard = self.structural()
         soft: list[str] = []
-        if hard:
+        if hard or os.environ.get("DAG_VERIFYING"):
             return hard, soft
         succ = self.successors()
         for key, node in self.nodes.items():
