@@ -79,4 +79,4 @@ Writes take a lock, so parallel agents are safe.
 
 ## Running it
 
-Build `plan.yaml` and run `check` until it passes and every sink is an outcome. Start the dashboard. Then hand the loop to an orchestrator: [orchestrator.md](orchestrator.md) is the unattended loop for Argon dispatching Flash subagents through `gemini-mcp`. Person-owned nodes wait for their owner, and the loop keeps running everything that doesn't depend on them.
+Build `plan.yaml` and run `check` until it passes and every sink is an outcome. Start the dashboard. Then hand the loop to an orchestrator: [orchestrator.md](orchestrator.md) is the unattended loop for Argon (an `agy --mode auto` session) running each node on one of `agy`'s own Flash subagents. Person-owned nodes wait for their owner, and the loop keeps running everything that doesn't depend on them.
