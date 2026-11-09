@@ -42,7 +42,10 @@ code{font:12px var(--mono);user-select:all}
 .card .s{font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600}
 .card a{color:inherit;word-break:break-all;font-size:12px}
 .card .pb{font-size:12px;color:var(--turn)}
-.card.done{border-left-color:var(--done)} .card.done .s{color:var(--done)}
+.card.done{border-left-color:var(--done);opacity:.35;padding:3px 8px;background:transparent;border-color:transparent;border-left-color:var(--done)}
+.card.done .t,.card.done .s,.card.done a{display:none}
+.card.done:hover{opacity:.9;background:var(--panel)}
+.card.done:hover .t,.card.done:hover a{display:block}
 .card.review{border-left-color:var(--review)} .card.review .s{color:var(--review)}
 .card.claimed{border-left-color:var(--claimed)} .card.claimed .s{color:var(--claimed)}
 .card.ready{border-left-color:var(--ready)} .card.ready .s{color:var(--ready)}
