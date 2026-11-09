@@ -550,17 +550,6 @@
         "OUROBOROS_LLM_BACKEND": "opencode"
       },
       "timeout": 300000
-    },
-    "gemini-mcp": {
-      "type": "local",
-      "command": ["npx", "-y", "gemini-mcp-tool@1.1.8"],
-      "environment": {
-        "GEMINI_MCP_BACKEND": "agy",
-        "GEMINI_MCP_TIMEOUT": "90",
-        "AGY_CLI_PATH": "/home/carlos/.local/bin/agy",
-        "GIT_CONFIG_GLOBAL": "/home/carlos/.dotfiles/tools/git/agents/antigravity.gitconfig"
-      },
-      "timeout": 30000
     }
   }
 }

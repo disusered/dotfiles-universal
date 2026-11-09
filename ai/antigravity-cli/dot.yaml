@@ -22,7 +22,7 @@ linux|darwin:
       tmp_mcp="$(mktemp)"
       /usr/bin/jq '
         .mcpServers = ((.mcpServers // {})
-          | del(.StitchMCP, ."iteramind-knowledge", ."okf-shared", ."xbol-knowledge")
+          | del(.StitchMCP, ."iteramind-knowledge", ."okf-shared", ."xbol-knowledge", ."gemini-mcp")
           + {
             "brain-portal": {
               "url": "http://127.0.0.1:1937/v1/mcp"
@@ -49,16 +49,6 @@ linux|darwin:
               "env": {
                 "GHIDRA_INSTALL_DIR": "/opt/ghidra",
                 "JAVA_HOME": "/usr/lib/jvm/java-21-openjdk"
-              }
-            },
-            "gemini-mcp": {
-              "command": "npx",
-              "args": ["-y", "gemini-mcp-tool@1.1.8"],
-              "env": {
-                "GEMINI_MCP_BACKEND": "agy",
-                "GEMINI_MCP_TIMEOUT": "90",
-                "AGY_CLI_PATH": ($ENV.HOME + "/.local/bin/agy"),
-                "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/antigravity.gitconfig")
               }
             },
             "work-dag": {

@@ -282,19 +282,6 @@ GHIDRA_INSTALL_DIR = "/home/carlos/.local/opt/ghidra_12.1.4_PUBLIC"
 JAVA_HOME = "/home/carlos/.sdkman/candidates/java/21.0.12+1.1-tem"
 PATH = "/usr/bin:/bin"
 
-# Delegates prompts to the Antigravity CLI (agy); see ai/gemini-mcp/README.md.
-[mcp_servers.gemini-mcp]
-command = "npx"
-args = ["-y", "gemini-mcp-tool@1.1.8"]
-startup_timeout_sec = 30.0
-tool_timeout_sec = 5400.0
-
-[mcp_servers.gemini-mcp.env]
-GEMINI_MCP_BACKEND = "agy"
-GEMINI_MCP_TIMEOUT = "90"
-AGY_CLI_PATH = "/home/carlos/.local/bin/agy"
-GIT_CONFIG_GLOBAL = "/home/carlos/.dotfiles/tools/git/agents/antigravity.gitconfig"
-
 [mcp_servers.node_repl]
 command = "/usr/lib/chatgpt/resources/cua_node/bin/node_repl"
 startup_timeout_sec = 120.0
