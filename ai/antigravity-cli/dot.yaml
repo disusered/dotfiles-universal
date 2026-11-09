@@ -59,6 +59,10 @@ linux|darwin:
                 "AGY_CLI_PATH": ($ENV.HOME + "/.local/bin/agy"),
                 "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/antigravity.gitconfig")
               }
+            },
+            "work-dag": {
+              "command": "python3",
+              "args": [($ENV.HOME + "/.dotfiles/ai/agent-skills/work-dag/scripts/mcp_server.py")]
             }
           }
         )

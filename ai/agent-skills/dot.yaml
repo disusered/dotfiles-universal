@@ -34,6 +34,9 @@ global:
     transcribe-recording:
       - ~/.agents/skills/transcribe-recording
       - ~/.claude/skills/transcribe-recording
+    work-dag:
+      - ~/.agents/skills/work-dag
+      - ~/.claude/skills/work-dag
     git-commit/commands/git-commit.md:
       - ~/.claude/commands/git-commit.md
     slop-clean/commands/slop-clean.md:
