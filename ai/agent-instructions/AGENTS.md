@@ -21,10 +21,10 @@ both harness paths are symlinks. Project instructions supply local conventions.
 
 ## Work and communication
 
-- When returning a list of URLs (including PR links), use a fenced `text` code
-  block with exactly one raw URL per line, each prefixed by literal `- `. Keep
-  labels, linked titles, and commentary outside that block so it copies directly
-  into Slack. Apply this by default without requiring a reminder.
+- When returning PR links at the end of coding work, put them in a fenced `text`
+  code block with one raw URL per line, each prefixed by literal `- `, and keep
+  labels, titles, and commentary outside that block so it copies directly into
+  Slack. Use normal Markdown links for other URLs.
 - When asked for links, ids or values already established in the conversation,
   give them at once; do not re-check what has already been verified.
 - Complete the authorized task at its intended scope. Make routine choices from
