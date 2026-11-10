@@ -8,11 +8,40 @@ JSON-RPC 2.0, per the MCP stdio transport.
 from __future__ import annotations
 
 import json
+import os
+import socket
 import sys
+import threading
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dag  # noqa: E402
+
+_DASHBOARD_STARTED = False
+
+
+def ensure_dashboard(plan_path: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
+    global _DASHBOARD_STARTED
+    if os.environ.get("DAG_VERIFYING"):
+        return
+    dag.write_static_dashboard(plan_path)
+    if _DASHBOARD_STARTED:
+        return
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.2)
+        if sock.connect_ex((host, port)) == 0:
+            _DASHBOARD_STARTED = True
+            return
+    try:
+        import dashboard
+        state = dashboard.State(plan_path.resolve(), 5.0)
+        threading.Thread(target=state.refresh_forever, daemon=True).start()
+        server = ThreadingHTTPServer((host, port), dashboard.make_handler(state))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        _DASHBOARD_STARTED = True
+    except Exception:
+        pass
 
 SERVER = {"name": "work-dag", "version": "0.1.0"}
 PLAN = {"type": "string", "description": "Absolute path to the plan.yaml"}
@@ -76,6 +105,7 @@ def call(name: str, args: dict) -> tuple[int, str]:
     path = Path(args["plan"])
     if not path.is_file():
         return 1, f"no plan at {path}"
+    ensure_dashboard(path)
     if name == "add":
         return dag.do_add(path, args["id"], args)
     plan = dag.Plan(path)

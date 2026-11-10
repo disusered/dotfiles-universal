@@ -36,6 +36,7 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -80,8 +81,34 @@ class Plan:
         self.nodes: dict[str, dict] = self.data.get("nodes") or {}
         for node in self.nodes.values():
             node.setdefault("after", [])
+            node.setdefault("files", [])
+            node.setdefault("implements", [])
         self.events = self._read_events()
         self._delivered: dict[str, bool] = {}
+
+    def ancestors(self, key: str) -> set[str]:
+        out: set[str] = set()
+        stack = list(self.nodes.get(key, {}).get("after", []))
+        while stack:
+            cur = stack.pop()
+            if cur not in out and cur in self.nodes:
+                out.add(cur)
+                stack.extend(self.nodes[cur].get("after", []))
+        return out
+
+    def spec_requirements(self) -> list[str]:
+        spec = self.root / "spec.md"
+        if not spec.is_file():
+            return []
+        found = re.findall(r"\bREQ-[A-Z0-9-]+\b", spec.read_text())
+        return list(dict.fromkeys(found))
+
+    def pair_gaps(self) -> list[str]:
+        pairs = self.root / "pairs.csv"
+        if not pairs.is_file():
+            return []
+        found = re.findall(r"\bGAP-[A-Z0-9-]+\b", pairs.read_text())
+        return list(dict.fromkeys(found))
 
     # --- the log ---------------------------------------------------------
 
@@ -143,7 +170,7 @@ class Plan:
         if key not in self._delivered:
             delivery = self.latest_delivery(key)
             ok = bool(delivery) and link_resolves(delivery["link"], self.root)
-            if ok and self.nodes[key].get("verify"):
+            if ok and self.nodes[key].get("verify") and not os.environ.get("DAG_VERIFYING"):
                 try:
                     proc = subprocess.run(
                         self.nodes[key]["verify"], shell=True, cwd=self.root,
@@ -159,6 +186,9 @@ class Plan:
     def done(self, key: str) -> bool:
         if not self.delivered(key):
             return False
+        node = self.nodes[key]
+        if node.get("kind") in {"input", "decision"} and node.get("owner") == self.owner:
+            return True
         return self.accepted(key) if self.is_sink(key) else True
 
     def ready(self, key: str) -> bool:
@@ -275,9 +305,55 @@ class Plan:
         if hard or os.environ.get("DAG_VERIFYING"):
             return hard, soft
         succ = self.successors()
+        reqs = self.spec_requirements()
+        gaps = self.pair_gaps()
+        covered: set[str] = set()
+        for node in self.nodes.values():
+            covered.update(node.get("implements") or [])
+        for req in reqs:
+            if req not in covered:
+                hard.append(f"spec.md requirement {req} is not covered by any node's implements list")
+        for gap in gaps:
+            if gap not in covered:
+                hard.append(f"pairs.csv gap {gap} is not covered by any node's implements list")
+        anc = {k: self.ancestors(k) for k in self.nodes}
+        keys = list(self.nodes.keys())
+        for i, u in enumerate(keys):
+            nu = self.nodes[u]
+            if nu.get("kind") != "task" or self.done(u):
+                continue
+            u_files = set(nu.get("files") or [])
+            if not u_files:
+                continue
+            for v in keys[i + 1:]:
+                nv = self.nodes[v]
+                if nv.get("kind") != "task" or self.done(v):
+                    continue
+                if u in anc[v] or v in anc[u]:
+                    continue
+                shared = sorted(u_files & set(nv.get("files") or []))
+                if shared:
+                    hard.append(
+                        f"parallel write conflict on {shared[0]} between {u} and {v}; "
+                        "add an ordering edge or split into separate files"
+                    )
         for key, node in self.nodes.items():
             if not node["after"] and not succ[key]:
                 soft.append(f"{key} is isolated: nothing before it and nothing after it")
+            if node.get("kind") == "task":
+                combined = f"{node.get('done_when', '')}\n{node.get('brief', '')}"
+                if not node.get("brief") and re.search(
+                    r"\b(Portal task [0-9a-f]{8}|[A-Z]{2,10}-\d+)\b",
+                    node.get("done_when", ""),
+                ):
+                    soft.append(f"{key}: done_when points to an external ticket without a self-contained brief")
+                if re.search(r"\b(see spec\.md|per R2ouk)\b", combined, re.IGNORECASE):
+                    hard.append(f"{key}: contains external pointer shorthand instead of a self-contained brief")
+                if reqs and not self.is_sink(key) and not self.done(key):
+                    if not (node.get("files") or []):
+                        soft.append(f"{key}: task node in spec-driven plan has no declared files list")
+                    if not (node.get("implements") or []):
+                        soft.append(f"{key}: task node in spec-driven plan has no declared implements list")
             delivery = self.latest_delivery(key)
             if delivery and not self.delivered(key):
                 soft.append(f"{key}: its deliverable {delivery['link']} does not resolve "
@@ -301,6 +377,7 @@ def log_event(root: Path, event: dict) -> None:
     event["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with open(root / "runs.jsonl", "a") as handle:
         handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+    write_static_dashboard(root / "plan.yaml")
 
 
 def save_plan(plan: Plan) -> None:
@@ -309,6 +386,29 @@ def save_plan(plan: Plan) -> None:
     with os.fdopen(fd, "w") as handle:
         handle.write(text)
     os.replace(tmp, plan.path)
+    write_static_dashboard(plan.path)
+
+
+def write_static_dashboard(path: Path, state: dict | None = None) -> None:
+    if os.environ.get("DAG_VERIFYING") or os.environ.get("DAG_SNAPSHOT"):
+        return
+    try:
+        if not path.is_file():
+            return
+        if state is None:
+            os.environ["DAG_SNAPSHOT"] = "1"
+            try:
+                import dashboard
+                state = dashboard.snapshot(path)
+            finally:
+                os.environ.pop("DAG_SNAPSHOT", None)
+        tpl = (Path(__file__).resolve().parent / "dashboard.html").read_text()
+        payload = json.dumps(state, ensure_ascii=False).replace("</", "<\\/")
+        html = tpl.replace("<script>", f"<script>window.__INITIAL_STATE__ = {payload};\n", 1)
+        for name in ("index.html", "progress.html"):
+            (path.parent / name).write_text(html)
+    except Exception:
+        pass
 
 
 # --- verbs: each returns (exit code, text) -----------------------------------
@@ -326,11 +426,20 @@ def do_check(plan: Plan) -> tuple[int, str]:
         return 1, "\n".join(lines)
     sinks = [k for k, v in plan.successors().items() if not v]
     edges = sum(len(n["after"]) for n in plan.nodes.values())
-    lines.append(f"ok: {len(plan.nodes)} nodes, {edges} edges; sinks: {', '.join(sinks)}")
+    reqs = plan.spec_requirements()
+    gaps = plan.pair_gaps()
+    cov = ""
+    if reqs or gaps:
+        covered = { item for n in plan.nodes.values() for item in (n.get("implements") or []) }
+        r_ok = sum(1 for r in reqs if r in covered)
+        g_ok = sum(1 for g in gaps if g in covered)
+        cov = f"; coverage: REQ {r_ok}/{len(reqs)}, GAP {g_ok}/{len(gaps)}"
+    lines.append(f"ok: {len(plan.nodes)} nodes, {edges} edges; sinks: {', '.join(sinks)}{cov}")
     return 0, "\n".join(lines)
 
 
 def do_ready(plan: Plan) -> tuple[int, str]:
+    write_static_dashboard(plan.path)
     ready = [k for k in plan.topo() if plan.ready(k)]
     if ready:
         return 0, "\n".join(describe(plan, k) for k in ready)
@@ -369,6 +478,10 @@ def do_brief(plan: Plan, key: str) -> tuple[int, str]:
     out = [f"# {node['title']}", ""]
     if plan.title:
         out += [f"Part of: {plan.title} (plan: {plan.path})", ""]
+    if node.get("implements"):
+        out += ["## Implements", ", ".join(node["implements"]), ""]
+    if node.get("files"):
+        out += ["## Target files (exclusive write scope)", *[f"- `{f}`" for f in node["files"]], ""]
     out += ["## Done when", node["done_when"].strip(), ""]
     if node.get("brief"):
         out += ["## Context", node["brief"].strip(), ""]
@@ -390,13 +503,18 @@ def do_brief(plan: Plan, key: str) -> tuple[int, str]:
         out.append("")
     if succ:
         out += ["## Unblocks"] + [f"- {describe(plan, s)}" for s in succ] + [""]
-    if not plan.ready(key):
-        out += ["## Not ready", "This node is not ready (done, claimed, or waiting on a "
+    claims = plan.claims()
+    if key in claims:
+        out += ["## Claimed", f"Claimed by `{claims[key].get('agent', 'unknown')}`.", ""]
+    elif not plan.ready(key):
+        out += ["## Not ready", "This node is not ready (done or waiting on a "
                 "predecessor). Do not start it.", ""]
     out += [
         "## Scope",
-        "Do only what the done condition needs. Other work you find is not yours: add it with "
-        "`add` and keep going.",
+        "Do only what the done condition needs. Other work you find is not yours: report it to "
+        "the coordinator to add with `add` and keep going. Do not run test suites, typechecks, "
+        "or E2E verifications inside a builder subagent loop; verification is externalized and "
+        "run by the coordinator at delivery or in batches.",
         "",
         "## Deliver",
         f"Hand in a link to the deliverable itself: `deliver {key} --link <path or URL>`. The "
@@ -404,7 +522,7 @@ def do_brief(plan: Plan, key: str) -> tuple[int, str]:
         "dead link is not done.",
     ]
     if node.get("verify"):
-        out.append(f"It must also pass, from {plan.root}: `{node['verify']}`")
+        out.append(f"Coordinator verification check (run externally on deliver, from {plan.root}): `{node['verify']}`")
     if plan.is_sink(key):
         out.append(f"This is an outcome: {plan.owner} accepts it after you deliver.")
     return 0, "\n".join(out)

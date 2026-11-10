@@ -42,10 +42,16 @@ code{font:12px var(--mono);user-select:all}
 .card .s{font-size:11px;letter-spacing:.06em;text-transform:uppercase;font-weight:600}
 .card a{color:inherit;word-break:break-all;font-size:12px}
 .card .pb{font-size:12px;color:var(--turn)}
-.card.done{border-left-color:var(--done);opacity:.35;padding:3px 8px;background:transparent;border-color:transparent;border-left-color:var(--done)}
-.card.done .t,.card.done .s,.card.done a{display:none}
-.card.done:hover{opacity:.9;background:var(--panel)}
-.card.done:hover .t,.card.done:hover a{display:block}
+.card .tags{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.card .tag{font:10px var(--mono);padding:1px 5px;border-radius:3px;background:var(--bg);border:1px solid var(--line);color:var(--mute)}
+.card.selected{outline:2px solid var(--claimed);outline-offset:1px}
+.card{cursor:pointer}
+.card.done{border-left-color:var(--done);opacity:.65;padding:6px 10px}
+.card.done .s{color:var(--done)}
+.inspector{background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--claimed);border-radius:6px;padding:12px 16px;margin-top:12px}
+.inspector h3{margin:0 0 6px;font-size:15px}
+.inspector .kv{margin:6px 0;font-size:13px}
+.inspector pre{background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:8px 10px;white-space:pre-wrap;font:12px/1.45 var(--mono);margin:6px 0 0}
 .card.review{border-left-color:var(--review)} .card.review .s{color:var(--review)}
 .card.claimed{border-left-color:var(--claimed)} .card.claimed .s{color:var(--claimed)}
 .card.ready{border-left-color:var(--ready)} .card.ready .s{color:var(--ready)}
@@ -69,7 +75,8 @@ svg.edges path.hot{stroke:var(--edge-hot);stroke-width:2}
 </header>
 <main>
   <section><h2>Your turn</h2><div class="turn" id="turn"></div></section>
-  <section><h2>Graph</h2><div class="graph" id="graph"><svg class="edges" id="edges"></svg><div class="cols" id="cols"></div></div></section>
+  <section><h2>Graph <span class="meta" style="text-transform:none;letter-spacing:0;font-weight:400">(click any node to inspect its brief, files, and verify oracle)</span></h2><div class="graph" id="graph"><svg class="edges" id="edges"></svg><div class="cols" id="cols"></div></div><div id="inspector"></div></section>
+  <section><h2>Critical paths by outcome sink</h2><ul class="feed" id="cpaths"></ul></section>
   <section><h2>Recent activity</h2><ol class="feed" id="feed"></ol></section>
   <div class="errors" id="errors"></div>
 </main>
@@ -77,18 +84,37 @@ svg.edges path.hot{stroke:var(--edge-hot);stroke-width:2}
 const LABEL = {done:"done", review:"waiting for acceptance", claimed:"in progress", ready:"ready", blocked:"blocked"};
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const linkHtml = l => !l ? "" : (/^https?:/.test(l) ? `<a href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a>` : `<a href="file://${esc(l)}">${esc(l)}</a>`);
-let last = "", hover = null, data = null;
+let last = "", hover = null, selected = null, data = window.__INITIAL_STATE__ || null;
+
+function renderInspector(){
+  const box = document.getElementById("inspector");
+  if(!box || !data || !selected){ if(box) box.innerHTML = ""; return; }
+  const x = (data.nodes||[]).find(n => n.id === selected);
+  if(!x){ box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="inspector">
+    <h3><code>${esc(x.id)}</code> · ${esc(x.title)} <span class="meta">[${esc(x.kind)} · ${esc(LABEL[x.state])}]</span></h3>
+    <div class="kv"><b>Done when:</b> ${esc(x.done_when)}</div>
+    ${(x.implements||[]).length ? `<div class="kv"><b>Implements:</b> ${(x.implements||[]).map(i => `<code>${esc(i)}</code>`).join(", ")}</div>` : ""}
+    ${(x.files||[]).length ? `<div class="kv"><b>Exclusive target files (${x.files.length}):</b> ${(x.files||[]).map(f => `<code>${esc(f)}</code>`).join(", ")}</div>` : ""}
+    ${x.verify ? `<div class="kv"><b>Verify oracle:</b> <code>${esc(x.verify)}</code></div>` : ""}
+    ${x.link ? `<div class="kv"><b>Deliverable:</b> ${linkHtml(x.link)}</div>` : ""}
+    ${x.brief ? `<div class="kv"><b>Self-contained brief:</b><pre>${esc(x.brief)}</pre></div>` : ""}
+  </div>`;
+}
 
 function render(d){
   data = d;
   document.getElementById("title").textContent = d.title || "Work DAG";
   document.title = d.title || "Work DAG";
   document.getElementById("updated").textContent = d.updated ? `updated ${d.updated}` : "";
-  document.getElementById("errors").innerHTML = (d.errors||[]).map(esc).join("<br>");
+  document.getElementById("errors").innerHTML = [...(d.errors||[]), ...(d.warnings||[]).map(w => `WARN: ${w}`)].map(esc).join("<br>");
   const n = d.nodes || [];
   const count = s => n.filter(x => x.state === s).length;
+  const cov = d.coverage && (d.coverage.req_total || d.coverage.gap_total)
+    ? `<span>REQ <b>${d.coverage.req_covered}/${d.coverage.req_total}</b></span><span>GAP <b>${d.coverage.gap_covered}/${d.coverage.gap_total}</b></span>`
+    : "";
   document.getElementById("counts").innerHTML =
-    ["done","review","claimed","ready","blocked"].map(s => `<span>${LABEL[s]} <b>${count(s)}</b></span>`).join("");
+    ["done","review","claimed","ready","blocked"].map(s => `<span>${LABEL[s]} <b>${count(s)}</b></span>`).join("") + cov;
   const turn = n.filter(x => x.your_turn);
   document.getElementById("turn").innerHTML = turn.length ? turn.map(x => `
     <div class="item"><b>${x.state === "review" ? "Accept" : "Do"}: ${esc(x.title)}</b>
@@ -98,19 +124,27 @@ function render(d){
   const cols = Array.from({length: depth + 1}, () => []);
   n.forEach(x => cols[x.depth].push(x));
   document.getElementById("cols").innerHTML = cols.map(c => `<div class="col">${c.map(x => `
-    <div class="card ${x.state}${x.your_turn ? " turn-me" : ""}${x.sink ? " sink" : ""}" data-id="${esc(x.id)}" title="${esc(x.done_when)}">
+    <div class="card ${x.state}${x.your_turn ? " turn-me" : ""}${x.sink ? " sink" : ""}${selected === x.id ? " selected" : ""}" data-id="${esc(x.id)}" title="${esc(x.done_when)}">
       <div class="id">${esc(x.id)}${x.owner ? " · " + esc(x.owner) : ""}</div>
       <div class="t">${esc(x.title)}</div>
       <div class="s">${LABEL[x.state]}${x.agent ? " · " + esc(x.agent) : ""}</div>
+      ${((x.implements||[]).length || (x.files||[]).length) ? `<div class="tags">${(x.implements||[]).map(i => `<span class="tag">${esc(i)}</span>`).join("")}${(x.files||[]).length ? `<span class="tag">${x.files.length} file${x.files.length > 1 ? "s" : ""}</span>` : ""}</div>` : ""}
       ${x.link && (x.state === "done" || x.state === "review") ? linkHtml(x.link) : ""}
       ${(x.pushbacks||[]).map(p => `<div class="pb">sent back by ${esc(p.by)}: ${esc(p.reason)}</div>`).join("")}
     </div>`).join("")}</div>`).join("");
+  const cpEl = document.getElementById("cpaths");
+  if(cpEl && d.critical){
+    cpEl.innerHTML = Object.entries(d.critical).map(([sink, path]) =>
+      `<li><b>${esc(sink)}:</b> ${path.length ? path.map(esc).join(" → ") : "done"}</li>`).join("");
+  }
   document.getElementById("feed").innerHTML = (d.recent||[]).map(e =>
     `<li>${esc((e.at||"").slice(11,19))} ${esc(e.event)} ${esc(e.node)}${e.agent ? " by " + esc(e.agent) : ""}${e.by ? " by " + esc(e.by) : ""}${e.link ? " → " + esc(e.link) : ""}${e.reason ? ": " + esc(e.reason) : ""}</li>`).join("");
   document.querySelectorAll(".card").forEach(el => {
     el.addEventListener("mouseenter", () => { hover = el.dataset.id; edges(); });
     el.addEventListener("mouseleave", () => { hover = null; edges(); });
+    el.addEventListener("click", () => { selected = selected === el.dataset.id ? null : el.dataset.id; document.querySelectorAll(".card").forEach(c => c.classList.toggle("selected", c.dataset.id === selected)); renderInspector(); edges(); });
   });
+  renderInspector();
   edges();
 }
 
@@ -141,13 +175,22 @@ function edges(){
 }
 
 async function tick(){
+  if(location.protocol === "file:"){
+    if(data) render(data);
+    setTimeout(() => location.reload(), 5000);
+    return;
+  }
   try{
     const res = await fetch("/state", {cache:"no-store"});
     const text = await res.text();
     if(text !== last){ last = text; render(JSON.parse(text)); }
-  }catch(e){ document.getElementById("updated").textContent = "dashboard server unreachable"; }
+  }catch(e){
+    if(data) render(data);
+    document.getElementById("updated").textContent = (data?.updated ? `snapshot ${data.updated} · ` : "") + "live server unreachable";
+  }
 }
 window.addEventListener("resize", edges);
+if(data) render(data);
 tick(); setInterval(tick, 3000);
 </script>
 </body>

@@ -11,6 +11,7 @@ waiting for acceptance; each new one also raises a notify-send notification.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import shutil
 import subprocess
@@ -23,14 +24,32 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dag  # noqa: E402
 
-PAGE = (Path(__file__).resolve().parent / "dashboard.html").read_text()
+PAGE_PATH = Path(__file__).resolve().parent / "dashboard.html"
+
+
+_VERIFY_CACHE: dict[tuple[str, str, str, str], bool] = {}
 
 
 def snapshot(path: Path) -> dict:
+    importlib.reload(dag)
     plan = dag.Plan(path)
     hard = plan.structural()
     if hard:
         return {"title": plan.title, "errors": hard, "nodes": []}
+    for key, node in plan.nodes.items():
+        delivery = plan.latest_delivery(key)
+        if delivery:
+            cache_key = (
+                key,
+                str(delivery.get("at", "")),
+                str(delivery.get("link", "")),
+                str(node.get("verify", "")),
+            )
+            if cache_key in _VERIFY_CACHE:
+                plan._delivered[key] = _VERIFY_CACHE[cache_key]
+            else:
+                _VERIFY_CACHE[cache_key] = plan.delivered(key)
+    _, soft = plan.check()
     succ = plan.successors()
     claims = plan.claims()
     depth: dict[str, int] = {}
@@ -47,6 +66,8 @@ def snapshot(path: Path) -> dict:
         nodes.append({
             "id": key, "title": node["title"], "kind": node["kind"],
             "owner": node.get("owner"), "done_when": node["done_when"],
+            "brief": node.get("brief"), "verify": node.get("verify"),
+            "files": node.get("files") or [], "implements": node.get("implements") or [],
             "after": node["after"], "sink": not succ[key], "depth": depth[key],
             "state": state, "your_turn": your_turn,
             "agent": claims.get(key, {}).get("agent"),
@@ -55,9 +76,19 @@ def snapshot(path: Path) -> dict:
                           for p in plan.pushbacks_since_delivery(key)],
         })
     paths = {k: plan.critical_path(k) for k in plan.nodes if not succ[k]}
+    reqs = plan.spec_requirements()
+    gaps = plan.pair_gaps()
+    covered = {item for n in plan.nodes.values() for item in (n.get("implements") or [])}
+    coverage = {
+        "req_total": len(reqs),
+        "req_covered": sum(1 for r in reqs if r in covered),
+        "gap_total": len(gaps),
+        "gap_covered": sum(1 for g in gaps if g in covered),
+    }
     recent = [e for e in plan.events][-15:]
     cli = f"python3 {Path(dag.__file__).resolve()} {plan.path}"
-    return {"title": plan.title, "owner": plan.owner, "errors": [], "nodes": nodes, "cli": cli,
+    return {"title": plan.title, "owner": plan.owner, "errors": [], "warnings": soft,
+            "nodes": nodes, "cli": cli, "coverage": coverage,
             "critical": paths, "recent": list(reversed(recent)),
             "updated": time.strftime("%H:%M:%S")}
 
@@ -75,6 +106,7 @@ class State:
         while True:
             try:
                 data = snapshot(self.path)
+                dag.write_static_dashboard(self.path, data)
             except Exception as exc:  # keep serving the last good state
                 data = {**self.data, "errors": [f"{type(exc).__name__}: {exc}"]}
             with self.lock:
@@ -106,7 +138,7 @@ def make_handler(state: State):
                     body = json.dumps(state.data, ensure_ascii=False).encode()
                 kind = "application/json"
             elif self.path in {"/", "/index.html"}:
-                body = PAGE.encode()
+                body = PAGE_PATH.read_text().encode()
                 kind = "text/html; charset=utf-8"
             else:
                 self.send_error(404)
@@ -130,7 +162,7 @@ def main() -> None:
     parser.add_argument("plan", type=Path)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--interval", type=float, default=5)
+    parser.add_argument("--interval", type=float, default=2)
     args = parser.parse_args()
     state = State(args.plan.resolve(), args.interval)
     threading.Thread(target=state.refresh_forever, daemon=True).start()

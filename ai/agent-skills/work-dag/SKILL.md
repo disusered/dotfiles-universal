@@ -22,9 +22,19 @@ Two gates keep "done" honest without anyone supervising the work:
 
 A link that doesn't resolve is refused at delivery. A note about the work is not a deliverable.
 
-## Start
+## Start: The Hutchison Funnel & Pluggable Skill Flow
 
-Ask one question, once: **what is the reference, and what counts as done?** The reference can be anything readable: a doc, a post, a task list, a conversation. If there is none, save the person's own words as `reference.md` in the plan folder. Then build the graph without further questions: anything unknown becomes a node.
+Do not jump straight from a raw wish list to coarse nodes. Luke Hutchison's process works because code enforces the funnel stages, narrows ambiguity before agents touch code, and shrinks each execution node to a single sitting:
+
+1. **Primary Reference Extraction (`reference.md`)**: Start from raw primary material (live database records, AST exports, raw design artboards/HTML, authored Polychrome records) rather than digested summaries. Apply the `domain-modeling` and `grilling` skills if terms or boundaries are unsettled.
+2. **Cohesive Deep-Module Spec (`spec.md` with `REQ-*` IDs)**: Using `codebase-design`, design module seams so independent slices live in separate files (enabling conflict-free parallel execution), and synthesize the reference and codebase into one cohesive specification where every atomic requirement has a unique `REQ-[A-Z0-9-]+` identifier.
+3. **Cross-Model Critique & All-Pairs Matrix (`critique.md` & `pairs.csv` with `GAP-*` IDs)**: Run independent critique passes across models (`claude -p < /dev/null`, `codex exec < /dev/null`, Gemini) on `spec.md`, fold their findings into the spec, and cross every subsystem against every other in `pairs.csv` with explicit `GAP-[A-Z0-9-]+` identifiers for non-trivial interaction invariants. Anything unknown or owed by a human becomes an explicit `question`, `decision`, or `input` node.
+4. **Atomic Topological Steps (`plan.yaml`)**: Decompose every `REQ-*` and `GAP-*` into single-file, single-component leaf nodes in `plan.yaml`. Each `task` node declares:
+   - `implements: [REQ-..., GAP-...]` — verified by `dag.py check` for 100% coverage of `spec.md` and `pairs.csv`.
+   - `files: [/abs/path/to/file]` — verified by `dag.py check` to ensure **zero parallel write conflicts** (two incomparable unfinished `task` nodes may never share a mutable target file).
+   - A self-contained `brief` with exact TypeScript types, props, CSS rules, and invariants inlined (no external shorthand like `see spec.md` or `per <id>`).
+
+When a plan arrives with a coarse, project-sized node (because steps 2–4 were skipped for that sub-project), the coordinator runs this funnel *inside the graph* by inserting `spec` $\rightarrow$ `tiny-step` nodes before the coarse sink with `add --before <node>`.
 
 ## The plan
 
@@ -48,7 +58,9 @@ nodes:
     after: [chimera-song-input]
 ```
 
-- A **node** is one small piece of work with a checkable done condition, finishable by one agent in one sitting. It is its own record, never a pointer to a ticket elsewhere.
+- A **node** is one small piece of work with a checkable done condition, finishable by one agent in one sitting. It is its own record, never a pointer to a ticket elsewhere (`check` warns if `done_when` points to a ticket ID without a self-contained `brief`). If a node is project-sized (spanning multiple deliverables or subsystems), break it into tiny steps with `add --before <node>` before an agent claims it.
+- **Verification is externalized, never run inside builder subagent loops.** Builder agents read and write files; they do not run slow test suites, repo-wide typechecks, or E2E tests in a loop. The coordinator runs verification externally—either via the node's `verify` command when `deliver` is called, or in batches across completed nodes—and sends back exact failure output if a repair is needed. Note that `verify` commands run with `cwd` set to the plan folder, so repository paths in `verify` must be absolute or `$HOME`-rooted.
+- **Splitting the critical path via outcome sinks**: Because `dag.py` and `dashboard.py` compute a separate `critical_path` to each sink, model independent deliverables (e.g., the core feature outcome vs. deprecation cleanup vs. documentation/skill updates) as separate **sinks** branching off their shared prerequisites rather than funneling everything into one artificial end node. This lets Portal Projects split the critical path from parallel deliverables.
 - **`after`** is the only edge: these must be done first.
 - Something outside the work that holds a node up (a person's answer, a file someone owes, a choice nobody has made) is its own `input` or `decision` node with an owner.
 - Two pieces of work are two nodes, even when alike. Shared predecessors show how they relate.
