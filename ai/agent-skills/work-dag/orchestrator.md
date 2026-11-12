@@ -14,7 +14,7 @@ Carlos decides the pace. Describe the work and its order. Leave deadlines, estim
 
 The seal is your authorization. Inside what `release.md` grants, these are routine and need no further approval:
 
-- Run any `dag.py` command except the owner's four (`seal`, `accept`, `send-back`, `resolve-finding`).
+- Run any `dag.py` command except the owner's five (`seal`, `accept`, `send-back`, `resolve-finding`, `allow-reviews`).
 - Claim, brief and launch workers; launch gate reviews; reopen work on a finding; rework after a send-back.
 - Add nodes for work found along the way, before the outcome they serve.
 - Read anything; run tests, builds and read-only commands.
@@ -26,6 +26,7 @@ Stop and bring Carlos a decision only for these:
 
 - An effect the grant does not name (a push, a deploy, a tracker write, metered spending beyond what it allows).
 - A change to a sealed promise, including a finding that can only close by changing a requirement.
+- A gate that has used its review rounds with findings still open.
 - A credential or approval only he can give.
 - An action that destroys work or cannot be undone, outside the grant.
 
@@ -73,10 +74,11 @@ Start a leaf task on the harness's mid-tier model, and move a node to the strong
 
 ## Reviews
 
-`review-gate <gate>` chooses the inputs, launches a read-only reviewer in its own session, keeps the receipt, and delivers the gate on a pass. It blocks for several minutes. The default reviewer runs in Claude Code on the signed-in subscription. For a block a Claude worker built, `--harness codex` gives a reviewer from a different model family. `--harness agent-sdk` uses a metered API key and needs Carlos to approve a 1Password prompt: ask him before the first one, not during it.
+`review-gate <gate>` chooses the inputs, launches a reviewer that cannot change the work in its own session, keeps the receipt, and delivers the gate on a pass. It blocks for several minutes and uses subscription quota, so each round has a cost. The default reviewer runs in Claude Code on the signed-in subscription. For a block a Claude worker built, `--harness codex` gives a reviewer from a different model family. `--harness agent-sdk` uses a metered API key and needs Carlos to approve a 1Password prompt: ask him before the first one, not during it.
 
-- **Pass** (exit 0): continue the loop.
-- **Findings**: for each node that needs repair run `pushback <node> --by <gate> --reason "<finding ref>"`, then rebuild it; its brief now lists the finding. A finding on the whole block covers every node it reviewed, one call per node.
+- **Pass** (exit 0): continue the loop. A pass may list nits and pre-existing defects. They do not hold the gate; add a node for one that is worth doing, before the outcome it serves.
+- **Findings**: for each node that needs repair run `pushback <node> --by <gate> --reason "<finding ref>"` first, then have it rebuilt; its brief now lists the finding. A finding on the whole block covers every node it reviewed, one call per node. Tell the worker to repair the whole class of mistake a finding names, in every place it occurs, not the one line it points at: repairing one instance per round is how a review loop runs forever.
+- **The limit**: a gate gets three rounds of findings. The review output says which round it was. After the last round the engine launches no more reviews for that gate. Have the last findings repaired, then stop and bring the gate to Carlos at the top of your message, with three things: what is still open, whether you think the approach or the criterion is the real problem, and your recommendation. He closes findings with `resolve-finding` or allows more rounds with `allow-reviews`; both are his commands. Keep running everything that does not depend on that gate.
 - **A finding you believe is wrong**: reopen the node the same way and have the worker add the evidence (a reproduction, a test, the lines that handle the case) to its handoff. The next review decides. A finding that can only close by changing a requirement goes to Carlos with your evidence.
 - **`no content identity`**: a node under review has nothing the engine can fingerprint. Save a local snapshot, list it under that node's `files`, and run the review again.
 - **Incomplete or stale**: no verdict exists. Run it again once; if the same cause repeats, tell Carlos what it is.

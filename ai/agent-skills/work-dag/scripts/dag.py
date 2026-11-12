@@ -35,6 +35,12 @@ Usage: dag.py <plan.yaml> <verb> [id] [options]
   resolve-finding <gate> --finding F --resolution repaired|invalid|requirement-change
            --link EVIDENCE --reason R
                                  the owner closes a review finding on evidence (people only)
+  allow-reviews <gate> --rounds N --note WORDS
+                                 the owner allows a gate more review rounds (people only; not on
+                                 MCP). A gate gets three rounds of findings by default
+                                 (`review_rounds:` on the gate or the plan changes that). After
+                                 the last one no review is launched: the gate goes to the owner
+                                 with its findings open
   pushback <id> --by B --reason R [--token T]
                                  B's live claim (or an open finding of gate B against <id>'s
                                  reviewed work) reopens ancestor <id> and cascades in-between
@@ -1043,6 +1049,56 @@ class Plan:
             )
         return None
 
+    # --- review rounds --------------------------------------------------------
+
+    def review_cap(self, gate: str) -> int:
+        """How many rounds of findings a gate may have before it goes to the owner: the gate's
+        own `review_rounds`, else the plan's, else the engine's default."""
+        for source in (self.nodes.get(gate) or {}, self.data):
+            value = source.get("review_rounds")
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                return value
+        return REVIEW_ROUND_CAP
+
+    def review_rounds(self, gate: str) -> tuple[int, int]:
+        """(rounds used, rounds allowed) since this gate last passed.
+
+        A round is a review that reported findings. A pass starts the count again; a review that
+        was incomplete or stale judged nothing and is not a round. The owner can allow more.
+        """
+        used, extra = 0, 0
+        for event in self.history(gate):
+            kind = event.get("event")
+            if kind == "review" and event.get("outcome") == "pass":
+                used, extra = 0, 0
+            elif kind == "review" and event.get("outcome") == "findings":
+                used += 1
+            elif kind == "review_extension":
+                extra += int(event.get("rounds") or 0)
+        return used, self.review_cap(gate) + extra
+
+    def at_review_limit(self, gate: str) -> bool:
+        used, allowed = self.review_rounds(gate)
+        return used >= allowed and bool(self.findings(gate)[0])
+
+    def previous_file_index(self, gate: str) -> dict[str, str] | None:
+        """The files the last review that reported findings inspected, from its receipt."""
+        last = next(
+            (
+                e
+                for e in reversed(self.history(gate))
+                if e.get("event") == "review" and e.get("outcome") in {"findings", "pass"}
+            ),
+            None,
+        )
+        if not last or last.get("outcome") == "pass":
+            return None
+        try:
+            index = json.loads(Path(str(last.get("receipt"))).read_text(encoding="utf-8")).get("file_index")
+        except (OSError, ValueError):
+            return None
+        return index if isinstance(index, dict) else None
+
     def delivered_identity(self, key: str) -> str | None:
         """Identity of one node's current delivery: its link, declared files and handoff."""
         delivery = self.latest_delivery(key)
@@ -1570,7 +1626,14 @@ def render_current(state: dict, path: Path) -> str:
         )
     turn = [n for n in nodes if n["your_turn"]]
     for n in turn:
-        if n["state"] == "review":
+        if n.get("at_review_limit"):
+            out.append(
+                f"- Decide on {label(n)}. It has had {n.get('review_rounds')} review round(s), "
+                f"its limit of {n.get('review_cap')}, and {len(n.get('findings') or [])} finding(s) "
+                "are still open (listed below). No further review runs until you close them or "
+                "allow more rounds."
+            )
+        elif n["state"] == "review":
             out.append(f"- Accept or send back {label(n)}. What was delivered: {n['link']}")
             if n.get("handoff"):
                 out.append(f"  - Handoff: {n['handoff']}")
@@ -1590,9 +1653,18 @@ def render_current(state: dict, path: Path) -> str:
         out += [
             "",
             f"The executor repairs these under the existing authorization. One that needs a "
-            f"changed requirement comes to {owner} with evidence.",
+            f"changed requirement comes to {owner} with evidence. A gate gets a limited number of "
+            f"review rounds; at the limit it comes to {owner} with what is still open.",
             "",
         ]
+    noted = [(n, note) for n in nodes for note in n.get("notes") or []]
+    if noted:
+        out.append("## Reviewer notes, not holding any gate")
+        out += [
+            f"- {note.get('severity')}, {note.get('node') or 'the block'} (gate `{n['id']}`): {note.get('summary')}"
+            for n, note in noted
+        ]
+        out.append("")
     working = [n for n in nodes if n["state"] == "claimed"]
     out.append("## In progress")
     out += [f"- {label(n)}: attempt `{n.get('attempt')}` by {n.get('agent') or 'unknown'}" for n in working]
@@ -1803,9 +1875,11 @@ def do_brief(plan: Plan, key: str) -> tuple[int, str]:
             for f in against
         ]
         out += [
-            "A finding closes when the delivered work changes and a later review does not raise "
-            f"it again, or when {plan.owner} resolves it on evidence. Redelivering the same bytes "
-            "does not close it. "
+            "A reviewer's finding closes when the delivered work changes and a later review does "
+            f"not raise it again. One from {plan.owner}'s send-back, or from work reopened "
+            f"downstream, closes when a review passes. {plan.owner} can resolve any finding on "
+            "evidence. Redelivering the same bytes closes nothing. When a finding names a kind "
+            "of mistake, repair every instance of it, not only the one it points at. "
             "If a finding is wrong, add the evidence that shows it (a reproduction, a test, the "
             "lines that handle it) to what you deliver; the next launched review decides.",
             "",
@@ -2532,13 +2606,37 @@ REVIEW_DEFAULTS: dict[str, Any] = {
 }
 RESOLUTIONS = ("repaired", "invalid", "requirement-change")
 VERDICT_BLOCK_RE = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
-REVIEW_SYSTEM_PROMPT = (
-    "You are an independent reviewer launched by the work-dag engine for one gate. You did not "
-    "build this work. Your tools are read-only (Read, Grep, Glob): inspect the actual files, "
-    "never a summary of them, and do not praise. For each claim, say whether you observed it "
-    "directly or could not establish it; a claim you could not establish is never reported as "
-    "verified."
-)
+
+# Review has to converge. An agent that builds and an agent that reviews can keep each other busy
+# without end: every repair adds code, and a careful reviewer finds something in it. These limits
+# follow what the Claude Code team reported after one of their changes went through more than
+# fifty rounds (https://claude.dev/blog/solving-code-review-at-anthropic/): a cap on rounds, later
+# rounds that look at what changed, findings sorted by how much they matter, and a defect
+# reported as its class so that every instance is repaired at once.
+REVIEW_ROUND_CAP = 3
+SEVERITIES = ("important", "nit", "pre-existing")
+
+
+def review_system_prompt(harness: str) -> str:
+    """What the reviewer is told about itself. It differs by harness because what the reviewer
+    can do differs: Claude Code gets three file tools confined to the given folders; Codex runs
+    in a read-only sandbox with a shell."""
+    tools = (
+        "You run in a read-only sandbox: you can read files and run commands that only read, and "
+        "you cannot change anything. Read the files named in the review; leave the rest of the "
+        "machine alone."
+        if harness == "codex"
+        else "Your tools are read-only (Read, Grep, Glob)."
+    )
+    return (
+        "You are an independent reviewer launched by the work-dag engine for one gate. You did "
+        f"not build this work. {tools} Inspect the actual files, never a summary of them, and do "
+        "not praise. For each claim, say whether you observed it directly or could not establish "
+        "it; a claim you could not establish is never reported as verified."
+    )
+
+
+REVIEW_SYSTEM_PROMPT = review_system_prompt("claude-code")
 
 
 def _council():
@@ -2575,8 +2673,6 @@ def parse_verdict(
         return None, f"verdict must be 'pass' or 'findings', not {verdict!r}"
     if not isinstance(findings, list):
         return None, "findings must be a list"
-    if verdict == "pass" and findings:
-        return None, "a pass verdict cannot carry findings"
     if verdict == "findings" and not findings:
         return None, "a findings verdict needs at least one finding"
     clean: list[dict[str, Any]] = []
@@ -2591,7 +2687,12 @@ def parse_verdict(
         node = item.get("node")
         if node is not None and node not in reviewable:
             return None, f"finding {fid} names {node!r}, which is not a node under review"
-        entry: dict[str, Any] = {"id": fid, "node": node}
+        # A finding with no severity is important: that is what every finding meant before
+        # severities existed, and the safe reading of a reviewer that left it out.
+        severity = str(item.get("severity") or "important").strip().lower()
+        if severity not in SEVERITIES:
+            return None, f"finding {fid} has severity {severity!r}; use one of {', '.join(SEVERITIES)}"
+        entry: dict[str, Any] = {"id": fid, "node": node, "severity": severity}
         for field in ("criterion", "evidence", "summary"):
             value = item.get(field)
             if not isinstance(value, str) or not value.strip():
@@ -2601,7 +2702,20 @@ def parse_verdict(
     unverified = doc.get("not_established") or []
     if not isinstance(unverified, list) or not all(isinstance(x, str) for x in unverified):
         return None, "not_established must be a list of strings"
-    return {"verdict": verdict, "findings": clean, "not_established": unverified}, None
+    # Only an important finding holds a gate open. A reviewer that writes "findings" over nits
+    # alone has passed the work, and the engine reads it so. One that writes "pass" beside an
+    # important finding has said two things at once, and that is no verdict.
+    blocking = [f for f in clean if f["severity"] == "important"]
+    notes = [f for f in clean if f["severity"] != "important"]
+    if verdict == "pass" and blocking:
+        return None, "a pass verdict cannot carry an important finding"
+    return {
+        "verdict": "findings" if blocking else "pass",
+        "stated_verdict": verdict,
+        "findings": blocking,
+        "notes": notes,
+        "not_established": unverified,
+    }, None
 
 
 def build_review_prompt(
@@ -2611,6 +2725,9 @@ def build_review_prompt(
     review_id: str,
     open_findings: list[dict],
     resolved_findings: list[dict],
+    round_no: int = 1,
+    round_cap: int = REVIEW_ROUND_CAP,
+    changed: list[str] | None = None,
 ) -> str:
     def shown(fp: dict[str, Any] | None) -> str:
         if not fp:
@@ -2688,16 +2805,54 @@ def build_review_prompt(
             f"{f.get('evidence')}). Raise it again only on new evidence."
             for f in resolved_findings
         ]
+    out += ["", f"## Round {round_no} of {round_cap}"]
+    if round_no <= 1:
+        out.append("This is the first review of this work. Review the whole block.")
+    else:
+        out.append(
+            "Earlier rounds reviewed the whole block. In this round, decide whether each earlier "
+            "finding is repaired, and review what changed since the last review. Raise a finding "
+            "in a file that did not change only when it is important; otherwise record it as "
+            "pre-existing."
+        )
+        if changed is None:
+            out.append("The engine has no record of which files the last review saw, so judge for yourself what is new.")
+        elif changed:
+            out.append("Files that changed since the last review:")
+            out += [f"- {path}" for path in changed[:80]]
+            if len(changed) > 80:
+                out.append(f"- and {len(changed) - 80} more")
+        else:
+            out.append("No reviewed file changed since the last review; only a handoff or a criterion did.")
+    if round_no >= round_cap:
+        out.append(
+            f"This is the last round before the gate goes to {plan.owner}. If the same kind of "
+            "defect keeps appearing round after round, say so in one finding about the approach, "
+            "with node null, instead of reporting one more instance."
+        )
     out += [
         "",
         "## What to decide",
         "For every node under review, decide from the files themselves whether its deliverable and "
         "declared files meet its \"Done when\" and what it implements, and whether the nodes fit "
         "together where one relies on another. An earlier finding that is still present is a "
-        "finding again. If a criterion that later work depends on cannot be established with "
-        "read-only tools, report it as a finding whose evidence starts with \"not established:\". "
-        "An input marked NOT COVERED has no content identity and you may be unable to open it: "
-        "rest no conclusion on it, and treat a criterion that depends on it as not established.",
+        "finding again; do not repeat one that is repaired. If a criterion that later work depends "
+        "on cannot be established with read-only tools, report it as a finding whose evidence "
+        "starts with \"not established:\". An input marked NOT COVERED has no content identity and "
+        "you may be unable to open it: rest no conclusion on it, and treat a criterion that "
+        "depends on it as not established.",
+        "",
+        "Report a defect as its class. When what you found is one instance of a kind of mistake "
+        "(the same omission in several views, the same placeholder in several records), search "
+        "for the other instances and name them all in one finding, so that one repair covers them.",
+        "",
+        "Give every finding a severity:",
+        "- `important`: a stated criterion is not met, or the work would fail or mislead in use. "
+        "Only these keep the gate open.",
+        "- `nit`: true, and it does not change whether a criterion is met: wording, naming, style, "
+        "a further test for behaviour that is already shown to work.",
+        "- `pre-existing`: a real defect in work this block did not change. It is recorded for "
+        "the plan and is not held against this block.",
         "",
         "## Verdict",
         "End your reply with one fenced json block of this shape, and nothing after it:",
@@ -2711,9 +2866,10 @@ def build_review_prompt(
                     {
                         "id": "F1",
                         "node": "<a node id under review, or null for the block as a whole>",
+                        "severity": "important | nit | pre-existing",
                         "criterion": "<the done_when, contract, REQ/GAP id or invariant violated>",
                         "evidence": "<file:line or the exact observation>",
-                        "summary": "<the defect in one sentence>",
+                        "summary": "<the defect in one sentence, as its class when it has one>",
                     }
                 ],
                 "not_established": ["<a lesser claim you could not check>"],
@@ -2722,9 +2878,106 @@ def build_review_prompt(
         ),
         "```",
         "",
-        "`pass` requires an empty findings list. `findings` requires at least one finding.",
+        "The gate passes when no finding is `important`. Nits and pre-existing defects go in "
+        "`findings` with that severity: they are recorded and shown to the owner, and they do not "
+        "hold the gate. `findings` requires at least one finding.",
     ]
     return "\n".join(out)
+
+
+def file_index(manifest: dict[str, Any]) -> dict[str, str]:
+    """Every file under review with its digest, so the next round can be told what changed.
+
+    A declared folder is listed file by file. An input with no content identity is left out.
+    """
+    out: dict[str, str] = {}
+    plan_root = Path(str(manifest.get("plan") or ".")).resolve().parent
+
+    def add(fp: dict[str, Any] | None) -> None:
+        path = Path(str((fp or {}).get("path") or ""))
+        if not fp or not fp.get("sha256") or not path.exists():
+            return
+        if fp.get("type") == "file":
+            out[str(path)] = str(fp["sha256"])
+        elif fp.get("type") == "dir":
+            count = 0
+            for cur, dirs, files in os.walk(path):
+                # The engine's own files in the plan folder change on every event.
+                owned = ENGINE_FILES if Path(cur).resolve() == plan_root else set()
+                dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and d not in owned]
+                for name in files:
+                    item = Path(cur) / name
+                    if name not in owned and item.is_file() and count < MAX_TREE_FILES:
+                        out[str(item)] = sha256_file(item)
+                        count += 1
+
+    for node in manifest["work"]:
+        add(node.get("link"))
+        add(node.get("handoff"))
+        for fp in node["declared_files"]:
+            add(fp)
+    return out
+
+
+def changed_since(previous: dict[str, str] | None, current: dict[str, str]) -> list[str] | None:
+    """Paths added, removed or altered since the previous round; None when it left no index."""
+    if previous is None:
+        return None
+    paths = sorted(set(previous) | set(current))
+    return [p for p in paths if previous.get(p) != current.get(p)]
+
+
+def note_lines(notes: list[dict]) -> list[str]:
+    """A review's nits and pre-existing defects, for whoever reads its result."""
+    if not notes:
+        return []
+    return ["recorded, not holding the gate:"] + [
+        f"- {n['severity']}, {n.get('node') or 'the block'}: {n['summary']}" for n in notes
+    ]
+
+
+def review_limit_message(plan: Plan, key: str) -> str:
+    """What to say when a gate has used its review rounds and still has findings open."""
+    used, allowed = plan.review_rounds(key)
+    open_ = plan.findings(key)[0]
+    listed = "\n".join(
+        f"- {f['ref']} on {f.get('node') or 'the block'}: {f['summary']}" for f in open_
+    )
+    return (
+        f"{key} has had {used} review round(s), its limit of {allowed}, and {len(open_)} finding(s) "
+        f"are still open, so no review was launched:\n{listed}\n"
+        "More rounds of repairing one finding at a time will not converge. Step back: decide "
+        "whether the approach is wrong, whether the criterion asks for more than the work needs, "
+        f"or whether what is left is acceptable. Then bring the gate to {plan.owner} with that "
+        f"judgment. {plan.owner} decides: `resolve-finding {key} --finding <ref> --resolution ... "
+        f"--link <evidence> --reason ...` closes a finding, and `allow-reviews {key} --rounds N "
+        '--note "<words>"` allows more rounds. Both are the owner\'s commands.'
+    )
+
+
+def do_allow_reviews(plan: Plan, key: str, rounds: int | None, note: str | None) -> tuple[int, str]:
+    """The owner allows a gate more review rounds than its limit (people only; not on MCP)."""
+    if plan.nodes[key].get("kind") != "gate":
+        return 1, f"{key} is not a gate; only gates are reviewed"
+    if not isinstance(rounds, int) or rounds < 1:
+        return 1, "allow-reviews needs --rounds N, a whole number of further rounds"
+    if not (note or "").strip():
+        return 1, f"allow-reviews needs --note: {plan.owner}'s words on why more rounds are worth it"
+    with locked(plan.root):
+        clear_plan_cache()
+        fresh = Plan(plan.path)
+        log_event(
+            plan.root,
+            {
+                "event": "review_extension",
+                "node": key,
+                "rounds": rounds,
+                "by": fresh.owner,
+                "note": (note or "").strip(),
+            },
+        )
+        used, allowed = Plan(plan.path).review_rounds(key)
+    return 0, f"{key} may now have {allowed} review round(s); {used} used. Allowed by {fresh.owner}"
 
 
 def review_refusal(plan: Plan, key: str) -> tuple[str | None, dict[str, Any] | None]:
@@ -2739,6 +2992,8 @@ def review_refusal(plan: Plan, key: str) -> tuple[str | None, dict[str, Any] | N
     refusal = plan.dispatch_refusal()
     if refusal:
         return refusal, None
+    if plan.at_review_limit(key):
+        return review_limit_message(plan, key), None
     if not plan.ready(key):
         return f"{key} is not ready ({plan.state(key)})", None
     manifest = plan.review_manifest(key)
@@ -2815,6 +3070,10 @@ def do_review_gate(
         if problem or manifest is None:
             return 1, problem or f"{key} cannot be reviewed"
         open_before, resolved_before = fresh.findings(key)
+        used_rounds, allowed_rounds = fresh.review_rounds(key)
+        round_no = used_rounds + 1
+        files_now = file_index(manifest)
+        changed_files = changed_since(fresh.previous_file_index(key), files_now) if used_rounds else []
         # The token is discarded: this process alone holds the review's claim, by its hash.
         _, attempt, digest = new_attempt()
         started = datetime.now(timezone.utc)
@@ -2834,7 +3093,17 @@ def do_review_gate(
     inputs_digest = canonical_digest(manifest)
     _, uncovered = identity_gaps(manifest)
     reviewable = [n["node"] for n in manifest["work"]]
-    prompt = build_review_prompt(fresh, key, manifest, review_id, open_before, resolved_before)
+    prompt = build_review_prompt(
+        fresh,
+        key,
+        manifest,
+        review_id,
+        open_before,
+        resolved_before,
+        round_no=round_no,
+        round_cap=allowed_rounds,
+        changed=changed_files,
+    )
     pinned = [n["link"] for n in manifest["work"] if n["link"]]
     pinned += [f for n in manifest["work"] for f in n["declared_files"]]
     add_dirs = sorted(
@@ -2849,7 +3118,7 @@ def do_review_gate(
     try:
         run = (launcher or default_review_launcher)(
             prompt=prompt,
-            system_prompt=REVIEW_SYSTEM_PROMPT,
+            system_prompt=review_system_prompt(settings["harness"]),
             model=settings["model"],
             effort=settings["effort"],
             max_turns=settings["max_turns"],
@@ -2896,6 +3165,8 @@ def do_review_gate(
             outcome, reason = verdict["verdict"], ""
         per, block = work_digests(manifest)
         findings = verdict["findings"] if verdict and outcome == "findings" else []
+        # Nits and pre-existing defects: recorded and shown to the owner, never holding the gate.
+        notes = verdict["notes"] if verdict and outcome in {"pass", "findings"} else []
         closes = [f["ref"] for f in open_before] if outcome == "pass" else []
         cost = meta.get("total_cost_usd")
         usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
@@ -2969,6 +3240,11 @@ def do_review_gate(
             "block_work": block,
             "verdict": verdict,
             "malformed_verdict": malformed,
+            "round": round_no,
+            "round_cap": allowed_rounds,
+            "changed_since_last_review": changed_files,
+            "file_index": files_now,
+            "notes": notes,
             "closes": closes,
             "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             "prompt": prompt,
@@ -2990,6 +3266,9 @@ def do_review_gate(
                 "work": per,
                 "block_work": block,
                 "findings": findings,
+                "notes": notes,
+                "round": round_no,
+                "round_cap": allowed_rounds,
                 "closes": closes,
                 "uncovered": uncovered,
                 "receipt": str(receipt_path),
@@ -3067,21 +3346,36 @@ def do_review_gate(
             )
         if verdict and verdict["not_established"]:
             lines.append(f"not established by the reviewer: {'; '.join(verdict['not_established'])}")
+        lines += note_lines(notes)
         if done.is_sink(key):
             lines.append(f"waiting for {done.owner}'s acceptance")
         lines += [f"now ready: {describe(done, s)}" for s in done.successors()[key] if done.ready(s)]
         return 0, "\n".join(lines + [tail])
     if outcome == "findings":
-        lines = [f"{key}: review {review_id} reported {len(findings)} finding(s); the gate stays open"]
+        lines = [
+            f"{key}: review {review_id} (round {round_no} of {allowed_rounds}) reported "
+            f"{len(findings)} important finding(s); the gate stays open"
+        ]
         lines += [
             f"- {review_id}#{f['id']} on {f['node'] or 'the block'}: {f['summary']} "
             f"(criterion: {f['criterion']}; evidence: {f['evidence']})"
             for f in findings
         ]
+        lines += note_lines(notes)
         lines.append(
-            "A finding stays open until its work changes and a later review does not raise it "
-            f"again, or {plan.owner} resolves it on evidence."
+            "A reviewer's finding stays open until its work changes and a later review does not "
+            f"raise it again. One from {plan.owner}'s send-back, or from work reopened downstream, "
+            f"stays open until a review passes. {plan.owner} can resolve any finding on evidence."
         )
+        if round_no >= allowed_rounds:
+            lines.append(
+                f"That was the last of {allowed_rounds} round(s). Repair these, then stop: the "
+                f"gate goes to {plan.owner}, who closes findings with `resolve-finding` or allows "
+                f"more rounds with `allow-reviews {key} --rounds N --note \"...\"`. If the same "
+                "kind of defect keeps coming back, say so and propose a different approach."
+            )
+        else:
+            lines.append(f"{allowed_rounds - round_no} round(s) remain before the gate goes to {plan.owner}.")
         return 1, "\n".join(lines + [tail])
     if outcome == "stale":
         return 1, (
@@ -3219,6 +3513,7 @@ VERBS_WITH_ID = {
     "add",
     "review-gate",
     "resolve-finding",
+    "allow-reviews",
 }
 ALL_VERBS = [
     "check",
@@ -3236,6 +3531,7 @@ ALL_VERBS = [
     "send-back",
     "review-gate",
     "resolve-finding",
+    "allow-reviews",
     "add",
     "export-artifact",
     "sync-portal",
@@ -3258,6 +3554,7 @@ def main() -> int:
         help="live attempt id (recovery release), or the delivery attempt shown (accept, send-back)",
     )
     parser.add_argument("--finding")
+    parser.add_argument("--rounds", type=int, help="further review rounds the owner allows (allow-reviews)")
     parser.add_argument("--resolution", choices=RESOLUTIONS)
     parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument(
@@ -3397,6 +3694,7 @@ def main() -> int:
                     plan, args.id, args.finding, args.resolution, args.link, args.reason
                 ),
                 "review": lambda: do_review(plan),
+                "allow-reviews": lambda: do_allow_reviews(plan, args.id, args.rounds, args.note),
                 "seal": lambda: do_seal(plan, args.note),
                 "accept": lambda: do_accept(plan, args.id, args.attempt, args.note, args.agent),
                 "send-back": lambda: do_send_back(

@@ -310,8 +310,12 @@ def launch_review_codex(
     cwd: str | Path,
 ) -> dict[str, Any]:
     """One read-only review in `codex exec`, on the signed-in ChatGPT plan: a reviewer from a
-    different model family than a Claude builder. The sandbox is read-only, so it can read and
-    run read-only commands but cannot change the work it reviews."""
+    different model family than a Claude builder.
+
+    This reviewer is less confined than the Claude Code one. Codex's read-only sandbox stops it
+    changing anything, and it still has a shell: it can run commands that only read, and it can
+    read any file the account can read, not only the folders under review. The engine tells it
+    which files to read and cannot stop it reading others."""
     with tempfile.TemporaryDirectory(prefix="council-codex-") as tmp:
         last = Path(tmp) / "last-message.md"
         reasoning = "xhigh" if effort == "max" else effort

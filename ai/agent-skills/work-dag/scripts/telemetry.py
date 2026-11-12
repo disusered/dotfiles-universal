@@ -14,7 +14,8 @@ What is sent
     dag_verify          BOOLEAN      the node's verify command passed at delivery
     dag_handoff         BOOLEAN      the delivery carried a handoff file
     dag_review_verdict  CATEGORICAL  pass | findings | incomplete | stale, for a gate review
-    dag_review_findings NUMERIC      how many findings that review raised
+    dag_review_findings NUMERIC      how many important findings that review raised
+    dag_review_round    NUMERIC      which round of review this was for its gate
     dag_reopened        BOOLEAN      a later node, review or the owner reopened this delivery
     dag_owner_verdict   CATEGORICAL  accepted | sent-back, the owner's verdict on an outcome
 
@@ -408,6 +409,9 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
             tid = close(node, claim, event, f"review-{event.get('outcome')}", review=event)
             score(tid, "dag_review_verdict", str(event.get("outcome")), "CATEGORICAL", at, str(event.get("review")))
             score(tid, "dag_review_findings", len(event.get("findings") or []), "NUMERIC", at, str(event.get("review")))
+            # Which round of findings this was, so rounds-to-pass can be read per gate.
+            if isinstance(event.get("round"), int):
+                score(tid, "dag_review_round", event["round"], "NUMERIC", at, str(event.get("review")))
             if event.get("outcome") == "pass":
                 deliveries[(node, attempt)] = tid
                 current[node] = tid

@@ -239,7 +239,8 @@ class TestWorkDagV2(unittest.TestCase):
         # A launched review reports a finding: the gate stays open and its claim ends.
         code, msg = self.review(p_path, FakeReviewer("findings", (finding("F1", "step-a"),)))
         self.assertEqual(code, 1)
-        self.assertIn("reported 1 finding", msg)
+        self.assertIn("(round 1 of 3) reported 1 important finding(s)", msg)
+        self.assertIn("2 round(s) remain before the gate goes to carlos", msg)
         plan = dag.Plan(p_path)
         self.assertEqual(plan.state("block-gate"), "ready")
         self.assertNotIn("block-gate", plan.claims())
@@ -1475,6 +1476,133 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertIn("carlos: the totals are wrong", reviewer.calls[0]["prompt"])
         self.assertEqual(dag.Plan(p_path).findings("block-gate"), ([], []))
 
+    # --- review converges: rounds are capped, and only important findings hold a gate ---
+
+    def test_review_rounds_are_capped_and_the_gate_then_goes_to_the_owner(self) -> None:
+        p_path = self.built_block()
+        view = p_path.parent / "current.md"
+
+        def round_of_findings(fid: str) -> tuple[str, FakeReviewer]:
+            reviewer = FakeReviewer("findings", (finding(fid, "step-a", f"{fid} is wrong"),))
+            code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=reviewer)
+            self.assertEqual(code, 1, msg)
+            return msg, reviewer
+
+        def repair(content: str) -> None:
+            self.assertEqual(dag.do_pushback(dag.Plan(p_path), "step-a", "block-gate", "repair")[0], 0)
+            build(p_path, "step-a", self.art_a, content)
+            build(p_path, "step-b", self.art_b, "beta")
+
+        msg, first = round_of_findings("F1")
+        self.assertIn("(round 1 of 3)", msg)
+        self.assertIn("## Round 1 of 3", first.calls[0]["prompt"])
+        self.assertIn("Review the whole block", first.calls[0]["prompt"])
+        repair("alpha v2")
+
+        # From the second round the reviewer is told which files changed, and to judge those.
+        msg, second = round_of_findings("G1")
+        prompt = second.calls[0]["prompt"]
+        self.assertIn("## Round 2 of 3", prompt)
+        changed = prompt.split("Files that changed since the last review:")[1].split("## What to decide")[0]
+        self.assertIn(f"- {self.art_a}", changed)
+        self.assertNotIn(f"- {self.art_b}\n", changed)
+        self.assertIn("1 round(s) remain before the gate goes to carlos", msg)
+        self.assertNotIn("last round before the gate goes", prompt)
+        repair("alpha v3")
+
+        msg, third = round_of_findings("H1")
+        self.assertIn("last round before the gate goes to carlos", third.calls[0]["prompt"])
+        self.assertIn("That was the last of 3 round(s)", msg)
+        self.assertEqual(node_events(p_path, "block-gate", "review")[-1]["round"], 3)
+        repair("alpha v4")
+
+        # The work changed again, and still no fourth review is launched: the limit is reached.
+        idle = FakeReviewer("pass")
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=idle)
+        self.assertEqual(code, 1)
+        self.assertIn("has had 3 review round(s), its limit of 3", msg)
+        self.assertIn("allow-reviews block-gate --rounds N", msg)
+        self.assertEqual(idle.calls, [])
+        plan = dag.Plan(p_path)
+        self.assertTrue(plan.at_review_limit("block-gate"))
+        self.assertEqual(plan.review_rounds("block-gate"), (3, 3))
+
+        # It is the owner's turn, in the file the engine writes and on the dashboard.
+        dag.do_status(dag.Plan(p_path))
+        needs = view.read_text(encoding="utf-8").split("## Needs carlos")[1].split("## Open review findings")[0]
+        self.assertIn("Decide on **Block Gate** (`block-gate`). It has had 3 review round(s), its limit of 3", needs)
+        self.assertIn("allow-reviews block-gate --rounds 1", needs)
+        gate = next(n for n in dashboard.snapshot(p_path)["nodes"] if n["id"] == "block-gate")
+        self.assertTrue(gate["your_turn"] and gate["at_review_limit"])
+        # Allowing more rounds is the owner's alone: it is not an MCP tool, and it needs a reason.
+        self.assertFalse({"allow_reviews", "allow-reviews"} & {t["name"] for t in mcp_server.TOOLS})
+        self.assertNotEqual(cli(p_path, "allow-reviews", "block-gate", "--rounds", "1").returncode, 0)
+        allowed = cli(p_path, "allow-reviews", "block-gate", "--rounds", "1", "--note", "one more, the change is risky")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertIn("may now have 4 review round(s); 3 used", allowed.stdout)
+        (extension,) = node_events(p_path, "block-gate", "review_extension")
+        self.assertEqual((extension["by"], extension["note"]), ("carlos", "one more, the change is risky"))
+
+        final = FakeReviewer("pass")
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=final)
+        self.assertEqual(code, 0, msg)
+        self.assertIn("## Round 4 of 4", final.calls[0]["prompt"])
+        # A pass starts the count again, at the plan's own limit.
+        self.assertEqual(dag.Plan(p_path).review_rounds("block-gate"), (0, 3))
+
+        data = yaml.safe_load(p_path.read_text(encoding="utf-8"))
+        data["review_rounds"] = 5
+        write_yaml(p_path, data)
+        dag.clear_plan_cache()
+        self.assertEqual(dag.Plan(p_path).review_cap("block-gate"), 5)
+        data["nodes"]["block-gate"]["review_rounds"] = 1
+        write_yaml(p_path, data)
+        dag.clear_plan_cache()
+        self.assertEqual(dag.Plan(p_path).review_cap("block-gate"), 1)
+
+    def test_only_important_findings_hold_a_gate(self) -> None:
+        p_path = self.built_block()
+
+        def sev(fid: str, severity: str, node: str | None = "step-a") -> dict:
+            return {**finding(fid, node, f"{fid} {severity}"), "severity": severity}
+
+        # An important finding holds the gate; the nit beside it is recorded and does not.
+        mixed = FakeReviewer("findings", (sev("F1", "important"), sev("N1", "nit")))
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=mixed)
+        self.assertEqual(code, 1, msg)
+        self.assertIn("reported 1 important finding(s)", msg)
+        self.assertIn("recorded, not holding the gate:\n- nit, step-a: N1 nit", msg)
+        self.assertEqual([f["id"] for f in dag.Plan(p_path).findings("block-gate")[0]], ["F1"])
+        (event,) = node_events(p_path, "block-gate", "review")
+        self.assertEqual([n["id"] for n in event["notes"]], ["N1"])
+        prompt = mixed.calls[0]["prompt"]
+        for text in ("`important`:", "`nit`:", "`pre-existing`:", "Report a defect as its class", "do not repeat one that is repaired"):
+            self.assertIn(text, prompt)
+
+        self.assertEqual(dag.do_pushback(dag.Plan(p_path), "step-a", "block-gate", "F1")[0], 0)
+        build(p_path, "step-a", self.art_a, "alpha repaired")
+        build(p_path, "step-b", self.art_b, "beta")
+
+        # A reviewer that writes "findings" over a nit and a pre-existing defect has passed the
+        # work. The gate is delivered, and both stay on the record for the owner.
+        minor = FakeReviewer("findings", (sev("N2", "nit"), sev("P1", "pre-existing", None)))
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=minor)
+        self.assertEqual(code, 0, msg)
+        self.assertIn("- pre-existing, the block: P1 pre-existing", msg)
+        self.assertEqual(dag.Plan(p_path).findings("block-gate"), ([], []))
+        self.assertEqual(dag.Plan(p_path).state("block-gate"), "done")
+        dag.do_status(dag.Plan(p_path))
+        notes = (p_path.parent / "current.md").read_text(encoding="utf-8").split("## Reviewer notes, not holding any gate")[1]
+        self.assertIn("- nit, step-a (gate `block-gate`): N2 nit", notes)
+
+        # A severity the engine does not know is not a verdict.
+        parsed, why = dag.parse_verdict(verdict_text("# Gate review `r-1`", "findings", (sev("X1", "catastrophic"),)), "r-1", ["step-a"])
+        self.assertIsNone(parsed)
+        self.assertIn("severity 'catastrophic'", why)
+        # A finding with no severity is important, as every finding was before severities.
+        parsed, _ = dag.parse_verdict(verdict_text("# Gate review `r-1`", "findings", (finding("F9", "step-a"),)), "r-1", ["step-a"])
+        self.assertEqual((parsed["verdict"], parsed["findings"][0]["severity"]), ("findings", "important"))
+
     # --- defects a second-family reviewer found in the evaluation cases -------
 
     def test_reordering_declared_files_is_not_changed_work(self) -> None:
@@ -1879,6 +2007,45 @@ class TestMeasurement(unittest.TestCase):
         self.assertEqual(scores("gate", "r2")["dag_reopened"], 1)
         self.assertEqual(scores("ship", "s1"), {"dag_handoff": 0})
 
+    def test_the_owner_verdict_and_the_review_round_are_judgments_too(self) -> None:
+        self.log(
+            {"event": "claim", "node": "build", "attempt": "a1", "agent": "w"},
+            {"event": "deliver", "node": "build", "attempt": "a1", "link": "out.txt", "verify_ok": True},
+            {"event": "claim", "node": "gate", "attempt": "r1", "agent": "rev", "review": "rev-1"},
+            {"event": "review", "node": "gate", "attempt": "r1", "review": "rev-1", "outcome": "findings",
+             "findings": [{"id": "F1"}], "round": 1},
+            {"event": "release", "node": "gate", "attempt": "r1", "via": "review"},
+            {"event": "claim", "node": "gate", "attempt": "r2", "agent": "rev", "review": "rev-2"},
+            {"event": "review", "node": "gate", "attempt": "r2", "review": "rev-2", "outcome": "pass", "findings": [], "round": 2},
+            {"event": "deliver", "node": "gate", "attempt": "r2", "review": "rev-2", "link": "r.json", "verify_ok": True},
+            # The owner sends the first delivery of the outcome back, then accepts the second.
+            {"event": "claim", "node": "ship", "attempt": "s1", "agent": "w"},
+            {"event": "deliver", "node": "ship", "attempt": "s1", "link": "out.txt", "verify_ok": True},
+            {"event": "pushback", "node": "ship", "by": "carlos", "via": "send-back", "send_back": "sb-1",
+             "delivery_attempt": "s1", "reason": "secret words"},
+            {"event": "claim", "node": "ship", "attempt": "s2", "agent": "w"},
+            {"event": "deliver", "node": "ship", "attempt": "s2", "link": "out.txt", "verify_ok": True},
+            {"event": "accept", "node": "ship", "by": "carlos", "delivery_attempt": "s2"},
+        )
+        got = self.projected()
+
+        def scores(node: str, attempt: str) -> dict:
+            tid = telemetry.trace_id("measured", node, attempt)
+            return {s["name"]: s["value"] for s in got["scores"] if s["traceId"] == tid}
+
+        self.assertEqual(scores("ship", "s1"), {"dag_handoff": 0, "dag_owner_verdict": "sent-back", "dag_reopened": 1})
+        self.assertEqual(scores("ship", "s2"), {"dag_handoff": 0, "dag_owner_verdict": "accepted"})
+        # Which round each review was, so rounds-to-pass can be read for the gate.
+        self.assertEqual(scores("gate", "r1"), {"dag_review_verdict": "findings", "dag_review_findings": 1, "dag_review_round": 1})
+        self.assertEqual(scores("gate", "r2")["dag_review_round"], 2)
+        self.assertNotIn("secret words", json.dumps(got))
+        # They are sent, once, like every other judgment.
+        self.exporting()
+        telemetry.export(self.p_path)
+        sent = {(s["name"], s["value"]) for s in self.scores_sent}
+        self.assertTrue({("dag_owner_verdict", "sent-back"), ("dag_owner_verdict", "accepted"), ("dag_review_round", 2)} <= sent)
+        self.assertEqual(telemetry.export(self.p_path)["scores_new"], 0)
+
     def test_projection_prefers_measured_cost_and_sends_no_plan_text(self) -> None:
         self.scripted_run()
         got = self.projected()
@@ -2232,6 +2399,12 @@ class TestMeasurement(unittest.TestCase):
         code, msg = dag.do_review_gate(dag.Plan(self.p_path), "gate", harness="codex", launcher=reviewer)
         self.assertEqual(code, 0, msg)
         self.assertEqual(reviewer.calls[0]["harness"], "codex")
+        # Each reviewer is told what it can actually do. On Codex that is a read-only sandbox
+        # with a shell, not three file tools.
+        told = reviewer.calls[0]["system_prompt"]
+        self.assertIn("read-only sandbox", told)
+        self.assertNotIn("Read, Grep, Glob", told)
+        self.assertIn("Your tools are read-only (Read, Grep, Glob)", dag.review_system_prompt("claude-code"))
         (event,) = [e for e in dag.Plan(self.p_path).history("gate") if e.get("event") == "review"]
         # This launcher named no model, so the placeholder asked for is all there is to record.
         self.assertEqual((event["harness"], event["model"], event["cost_basis"]), ("codex", "codex-default", "sdk-list-price"))

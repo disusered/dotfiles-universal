@@ -191,7 +191,9 @@ def run_case(case: dict[str, Any], config: dict[str, Any], out: Path) -> dict[st
     problems = fixture_problems(case)
     if problems:
         return {**result, "skipped": "; ".join(problems), "scores": score_verdict(case, None, "fixture changed")}
-    prompt, system_prompt, reviewable = case_prompt(case, review_id)
+    prompt, _, reviewable = case_prompt(case, review_id)
+    # The reviewer is told what it can actually do, which differs by harness.
+    system_prompt = dag.review_system_prompt(config["harness"])
     run = council.launch_review(
         prompt=prompt,
         system_prompt=system_prompt,

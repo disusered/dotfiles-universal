@@ -107,6 +107,28 @@ def snapshot(path: Path) -> dict:
             if your_turn
             else []
         )
+        # A gate that has used its review rounds with findings still open is the owner's turn:
+        # nobody else may close a finding or allow more rounds.
+        is_gate = node.get("kind") == "gate"
+        used_rounds, allowed_rounds = plan.review_rounds(key) if is_gate else (0, 0)
+        at_limit = is_gate and plan.at_review_limit(key)
+        if at_limit:
+            your_turn = True
+            steps = [
+                {
+                    "label": "Close a finding you accept or judge wrong",
+                    "cmd": f'{cli} resolve-finding {key} --finding <ref> --resolution '
+                    f'repaired|invalid|requirement-change --link <evidence> --reason "<why>"',
+                },
+                {
+                    "label": "Or allow more review rounds",
+                    "cmd": f'{cli} allow-reviews {key} --rounds 1 --note "<your words>"',
+                },
+            ]
+        last_review = next(
+            (e for e in reversed(plan.history(key)) if e.get("event") == "review" and e.get("outcome") in {"pass", "findings"}),
+            None,
+        ) if is_gate else None
         receipt = plan.node_receipt(key)
         nodes.append(
             {
@@ -136,6 +158,13 @@ def snapshot(path: Path) -> dict:
                     else None
                 ),
                 "attempt": dag.attempt_of(claims[key]) if key in claims else None,
+                "review_rounds": used_rounds,
+                "review_cap": allowed_rounds,
+                "at_review_limit": at_limit,
+                "notes": [
+                    {"severity": n.get("severity"), "node": n.get("node"), "summary": n.get("summary")}
+                    for n in (last_review or {}).get("notes") or []
+                ],
                 "waits_on": [p for p in plan.local_preds(key) if not plan.done(p)]
                 + [r[0] for r in plan.remote_preds(key) if not plan.remote_done(r[1], r[2])],
                 "findings": (

@@ -37,14 +37,15 @@ A worker that builds one node reads only its `brief`.
 4. **A written handoff.** A task or question is delivered with the worker's handoff file, `handoffs/<node>.<attempt>.md`, with five sections: Result, Evidence, Decisions, Open, Next. The engine refuses a missing file, an empty section and the untouched template. A chat reply is lost with its session; the handoff is what the reviewer, the next worker and the owner read. A changed handoff is changed work, so a builder answers a finding it believes is wrong by adding its evidence there.
 5. **A launched review completes a gate.** `review-gate` derives the inputs from the plan and the log, launches a read-only reviewer in its own session, keeps the receipt and the reviewer's text under `.receipts/`, and delivers the gate only on a well-formed `pass` while the gate's claim and inputs are unchanged. `claim` and `deliver` refuse gates.
    - A timeout, a failed run, a malformed verdict or an input that changed mid-review is **incomplete**: it neither passes nor counts against the work.
-   - A finding stays open until its work changes and a later review does not raise it again, or the owner closes it with `resolve-finding`. The same bytes are never reviewed twice.
+   - A reviewer's finding stays open until its work changes and a later review does not raise it again. A finding from the owner's send-back, or from work reopened downstream, stays open until a review passes. The owner can close any finding with `resolve-finding`. The same bytes are never reviewed twice.
+   - **Review converges.** Each finding has a severity. Only an `important` one holds the gate; a `nit` or a `pre-existing` defect is recorded and shown to the owner. From the second round the reviewer is told which files changed and judges those and the open findings. A defect is reported as its class, so one repair covers every instance. A gate gets three rounds of findings (`review_rounds:` on the gate or the plan changes that). After the last, no review is launched: the gate goes to the owner with its findings open, and only the owner's `resolve-finding` or `allow-reviews <gate> --rounds N --note "..."` moves it.
    - An open finding lets `pushback <node> --by <gate>` reopen the node it names. A finding on the whole block covers each node that review inspected, one call per node.
    - A gate that had passed work which is later reopened from downstream gets a finding that carries the reason, so its next review knows why and waits for changed work.
    - The owner's send-back of an outcome that is a gate reaches every ancestor as it was shown, including work above an earlier gate.
    - Every reviewed node needs content the engine can fingerprint: a local file or folder listed under its `files`. A URL beside declared files is allowed and reported as not covered.
 6. **The owner's verdict on each outcome.** After inspecting the delivered outcome, the owner runs `accept <id> --attempt <delivery attempt>` or `send-back <id> --attempt <delivery attempt> --reason "..."`. Both name the delivery that was shown, so a late verdict never lands on a newer result. After a send-back the executor reworks under the existing grant. When the owner delegates the keystroke, `accept --note "<owner's words>" --agent <who ran it>` records that.
 
-The owner's commands (`seal`, `accept`, `send-back`, `resolve-finding`) are on the CLI only, not on MCP.
+The owner's commands (`seal`, `accept`, `send-back`, `resolve-finding`, `allow-reviews`) are on the CLI only, not on MCP.
 
 ## What these guards are not
 
@@ -52,7 +53,7 @@ They make the supported workflow dependable; they do not contain an agent.
 
 - A token proves possession of the current attempt, not which person or model holds it.
 - Anyone with a shell can edit `runs.jsonl`, the scripts or a receipt. The owner's commands record the owner's name without establishing who typed them. `check` warns about a gate delivered without a review receipt and about a receipt changed since its review.
-- A reviewer reads files. It cannot run a test, open a URL or exercise a deployment, and its pass refers to the fingerprinted bytes and nothing else. Evidence that something runs comes from `verify` commands and from the demonstration the owner sees.
+- A reviewer cannot change the work, and its pass refers to the fingerprinted bytes and nothing else. How far it is confined depends on the harness. On Claude Code it has three file tools and can read only the plan folder and the folders under review. On Codex it runs in a read-only sandbox with a shell: it can run commands that only read, and it can read any file the account can read. Neither can exercise a deployment. Evidence that something runs comes from `verify` commands and from the demonstration the owner sees.
 - `accept` records the delivery attempt, not the content. For each acceptance keep a retrievable snapshot of what was shown, the criteria at that time and the owner's words.
 
 ## Node kinds
@@ -80,7 +81,7 @@ They make the supported workflow dependable; they do not contain an agent.
 | `release <id> --token T` or `--attempt A` | Gives a node back undelivered: the holder by token, a recovering dispatcher by attempt id. |
 | `add <id> ...` | Adds work found along the way, before the outcome it serves. |
 | `review` | Outcomes waiting for the owner, with the two commands for each. |
-| `seal`, `accept`, `send-back`, `resolve-finding` | The owner's commands. |
+| `seal`, `accept`, `send-back`, `resolve-finding`, `allow-reviews` | The owner's commands. |
 | `export-artifact` / `sync-portal` | The Brain Portal view of the graph. |
 
 ## Measuring a run
@@ -88,5 +89,5 @@ They make the supported workflow dependable; they do not contain an agent.
 Decisions about models, effort, harnesses and how finely to split work are made from data, so every run records it.
 
 - **Usage comes from the session's own record.** `deliver --session` reads a Claude Code transcript or subagent transcript, a Codex rollout, or an SDK receipt (`scripts/usage.py`). Unknown usage stays unknown; a cost is recorded only when the record states one, with its basis. Counts a dispatcher types (`--tokens`, `--cost`) are kept beside the measurement, never in place of it: the status file, the Portal view and Langfuse all show a cost with the basis its record states, and label a typed figure as typed. A list-price estimate of a subscription session, where nothing was charged, keeps that basis everywhere and is totalled apart from metered cost. A review is recorded under the model that ran it, when the launcher can tell.
-- **`scripts/telemetry.py export <plan.yaml>`** sends each ended attempt to Langfuse as a trace, and each judgment as a score: `dag_verify`, `dag_handoff`, `dag_review_verdict`, `dag_review_findings`, `dag_reopened`, `dag_owner_verdict`. It sends identifiers, states, timings, usage and cost, and no plan text. Each span is sent once per Langfuse instance; a send that may not have arrived is reported as unconfirmed, not repeated. `telemetry.py readback <plan.yaml>` compares what Langfuse holds with the log, by observation id and score value, and fails if an ended attempt was never exported. Run both at each wave boundary. The destination is `LANGFUSE_BASE_URL`, by default the self-hosted instance.
+- **`scripts/telemetry.py export <plan.yaml>`** sends each ended attempt to Langfuse as a trace, and each judgment as a score: `dag_verify`, `dag_handoff`, `dag_review_verdict`, `dag_review_findings`, `dag_review_round`, `dag_reopened`, `dag_owner_verdict`. It sends identifiers, states, timings, usage and cost, and no plan text. Each span is sent once per Langfuse instance; a send that may not have arrived is reported as unconfirmed, not repeated. `telemetry.py readback <plan.yaml>` compares what Langfuse holds with the log, by observation id and score value, and fails if an ended attempt was never exported. Run both at each wave boundary. The destination is `LANGFUSE_BASE_URL`, by default the self-hosted instance.
 - **`scripts/evals.py`** replays fixed cases against one configuration, scores the results by rule, and compares runs. Evaluate a reviewer, prompt or setting before trusting it or changing it to save cost; `evals.py --help` describes the cases file. A plan for an AI feature owes its own cases the same way: name them in the release document and make their scores part of the outcome's criterion.
