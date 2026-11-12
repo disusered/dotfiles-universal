@@ -1650,19 +1650,31 @@ class TestWorkDagV2(unittest.TestCase):
         view = p_path.parent / "current.md"
 
         def text() -> str:
-            dag.do_status(dag.Plan(p_path))
+            # Read as the owner would: nothing here asks the engine to refresh the file, so
+            # every assertion below holds only if the event itself wrote it.
             return view.read_text(encoding="utf-8")
 
-        self.assertIn("- **Step A** (`step-a`)", text().split("## Ready to start")[1])
+        self.assertFalse(view.exists())
         _, attempt = claim(p_path, "step-a", "worker-1")
         self.assertIn(f"attempt `{attempt}` by worker-1", text().split("## In progress")[1])
         dag.do_release(dag.Plan(p_path), "step-a", "retry", attempt=attempt)
-        build(p_path, "step-a", self.art_a, "alpha", model="m-1")
-        build(p_path, "step-b", self.art_b, "beta")
+        self.assertIn("- **Step A** (`step-a`)", text().split("## Ready to start")[1])
+        self.assertIn("Nothing is claimed.", text())
+        session = self.base / "receipt.json"
+        session.write_text(json.dumps({"model": "m-1", "usage": {"input_tokens": 1, "output_tokens": 2}, "total_cost_usd": 0.4}), encoding="utf-8")
+        token, _ = claim(p_path, "step-a")
+        self.art_a.write_text("alpha", encoding="utf-8")
+        dag.do_deliver(dag.Plan(p_path), "step-a", str(self.art_a), "built", token=token, session=str(session), cost_usd=99.0)
+        build(p_path, "step-b", self.art_b, "beta", cost_usd=3.0)
         delivered = text()
         self.assertIn("## Delivered", delivered)
         self.assertIn("Handoff: ", delivered)
         self.assertIn("a gate: run `review-gate`", delivered)
+        # The measured cost is shown, with its basis; a typed one is shown only when nothing
+        # was measured, and is labelled as typed.
+        self.assertIn("$0.40 measured (sdk-list-price)", delivered)
+        self.assertNotIn("$99.00", delivered)
+        self.assertIn("$3.00 typed by the dispatcher", delivered)
         dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("findings", (finding("F1", "step-b", "b is wrong"),)))
         self.assertIn("b is wrong", text().split("## Open review findings")[1])
         dag.do_pushback(dag.Plan(p_path), "step-b", "block-gate", "F1")
@@ -1744,19 +1756,24 @@ class TestMeasurement(unittest.TestCase):
     def test_projection_attributes_each_judgment_to_the_attempt_it_names(self) -> None:
         self.scripted_run()
         got = self.projected()
-        by_attempt = {(t["node"], t["attempt"]): t for t in got["traces"].values()}
         self.assertEqual(
-            {k: v["outcome"] for k, v in by_attempt.items()},
-            {("build", "a1"): "delivered", ("gate", "r2"): "review-pass",
-             ("gate", "r1"): "review-stale", ("ship", "s1"): "delivered"},
+            sorted((t["node"], t["attempt"], t["outcome"]) for t in got["traces"].values()),
+            [("build", "a1", "delivered"), ("gate", "r1", "released"), ("gate", "r1", "review-stale"),
+             ("gate", "r2", "review-pass"), ("ship", "s1", "delivered")],
         )
 
-        def scores(node: str, attempt: str) -> dict:
-            tid = telemetry.trace_id("measured", node, attempt)
-            return {s["name"]: s["value"] for s in got["scores"] if s["traceId"] == tid}
+        def scores(node: str, attempt: str, outcome: str | None = None) -> dict:
+            tids = {
+                tid for tid, t in got["traces"].items()
+                if (t["node"], t["attempt"]) == (node, attempt) and outcome in (None, t["outcome"])
+            }
+            return {s["name"]: s["value"] for s in got["scores"] if s["traceId"] in tids}
 
         # The late, stale review is a judgment of its own attempt, not of the one that passed.
-        self.assertEqual(scores("gate", "r1"), {"dag_review_verdict": "stale", "dag_review_findings": 0})
+        # That attempt's trace was already complete when it was released, so the verdict is a
+        # trace of its own: a trace that has been sent never changes.
+        self.assertEqual(scores("gate", "r1", "review-stale"), {"dag_review_verdict": "stale", "dag_review_findings": 0})
+        self.assertEqual(scores("gate", "r1", "released"), {})
         self.assertEqual(scores("gate", "r2")["dag_review_verdict"], "pass")
         # Both reopenings are attributed: the named one, and the cascade that names no attempt.
         self.assertEqual(scores("build", "a1"), {"dag_verify": 1, "dag_handoff": 1, "dag_reopened": 1})
@@ -1809,9 +1826,9 @@ class TestMeasurement(unittest.TestCase):
         self.scripted_run()
         sent = self.exporting()
         first = telemetry.export(self.p_path)
-        self.assertEqual((first["sent_traces"], first["errors"]), (4, []))
+        self.assertEqual((first["sent_traces"], first["errors"]), (5, []))
         again = telemetry.export(self.p_path)
-        self.assertEqual((again["traces_new"], again["sent_traces"], len(sent)), (0, 0, 4))
+        self.assertEqual((again["traces_new"], again["sent_traces"], len(sent)), (0, 0, 5))
         mock.patch.stopall()
 
         # A send that timed out may have arrived: it is held, reported, and not sent again.
@@ -1840,9 +1857,32 @@ class TestMeasurement(unittest.TestCase):
 
         # The ledger is per Langfuse instance: another host has received nothing yet.
         with mock.patch.dict(os.environ, {"LANGFUSE_BASE_URL": "https://other.test"}):
-            self.assertEqual(telemetry.export(self.p_path, dry_run=True)["traces_new"], 6)
+            self.assertEqual(telemetry.export(self.p_path, dry_run=True)["traces_new"], 7)
         self.assertTrue(telemetry._not_delivered(None, "URLError: [Errno -5] No address associated with hostname"))
         self.assertFalse(telemetry._not_delivered(None, "TimeoutError: timed out"))
+
+    def test_a_verdict_that_arrives_after_its_attempt_was_exported_is_still_sent(self) -> None:
+        self.log({"event": "claim", "node": "build", "attempt": "a1", "agent": "w"},
+                 {"event": "deliver", "node": "build", "attempt": "a1", "link": "out.txt", "verify_ok": True},
+                 {"event": "claim", "node": "gate", "attempt": "r1", "agent": "rev", "review": "rev-1"},
+                 {"event": "release", "node": "gate", "attempt": "r1", "via": "attempt"})
+        sent = self.exporting()
+        self.assertEqual(telemetry.export(self.p_path)["sent_traces"], 2)
+        released = dict(telemetry.project(dag.Plan(self.p_path))["traces"])
+
+        # The released review finishes late. Its verdict, usage and cost still reach Langfuse,
+        # as a new trace; the trace already sent for that attempt is left exactly as it was.
+        self.log({"event": "review", "node": "gate", "attempt": "r1", "review": "rev-1", "outcome": "stale",
+                  "findings": [], "model": "m-review", "cost_usd": 1.0, "usage": {"input_tokens": 3, "output_tokens": 4}})
+        after = telemetry.project(dag.Plan(self.p_path))["traces"]
+        for tid, trace in released.items():
+            self.assertEqual(after[tid], trace)
+        late = telemetry.export(self.p_path)
+        self.assertEqual((late["traces_new"], late["sent_traces"], len(sent)), (1, 1, 3))
+        (new,) = [t for tid, t in after.items() if tid not in released]
+        self.assertEqual((new["node"], new["attempt"], new["outcome"]), ("gate", "r1", "review-stale"))
+        self.assertIn("review-session", [s["name"] for s in new["spans"]])
+        self.assertEqual(telemetry.export(self.p_path)["traces_new"], 0)
 
     def test_readback_fails_on_unexported_attempts_and_on_wrong_values(self) -> None:
         self.scripted_run()
@@ -1850,7 +1890,7 @@ class TestMeasurement(unittest.TestCase):
                 mock.patch.object(telemetry, "READ_PAUSE_S", 0):
             # Nothing was ever exported: that is a failure to report, not a clean result.
             empty = telemetry.readback(self.p_path)
-            self.assertEqual(len(empty["unexported"]), 4)
+            self.assertEqual(len(empty["unexported"]), 5)
             self.assertEqual(empty["traces"], [])
 
             self.exporting()
@@ -1877,7 +1917,7 @@ class TestMeasurement(unittest.TestCase):
             with mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")), \
                     mock.patch.object(telemetry, "request", side_effect=answer(False)):
                 clean = telemetry.readback(self.p_path)
-            self.assertEqual((clean["unexported"], clean["missing"], len(clean["traces"])), ([], [], 4))
+            self.assertEqual((clean["unexported"], clean["missing"], len(clean["traces"])), ([], [], 5))
             # The right number of scores with a different value is a mismatch.
             with mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")), \
                     mock.patch.object(telemetry, "request", side_effect=answer(True)):

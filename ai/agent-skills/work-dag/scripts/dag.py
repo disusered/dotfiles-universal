@@ -1432,6 +1432,22 @@ def write_static_dashboard(path: Path, state: dict | None = None) -> None:
         pass
 
 
+def cost_label(node: dict, receipt: dict, session: dict) -> str:
+    """A delivery's cost for the current view, with where the figure came from.
+
+    The cost a session's own record states is shown first. A figure the dispatcher typed is
+    shown only when nothing was measured, and says so: it never stands in for a measurement.
+    """
+    measured = session.get("cost_usd")
+    if isinstance(measured, (int, float)) and not isinstance(measured, bool):
+        return f"${measured:.2f} measured ({session.get('cost_basis') or 'basis not stated'})"
+    typed = receipt.get("costUsd")
+    if isinstance(typed, (int, float)) and not isinstance(typed, bool):
+        source = "from the review receipt" if node.get("kind") == "gate" else "typed by the dispatcher"
+        return f"${typed:.2f} {source}"
+    return ""
+
+
 def render_current(state: dict, path: Path) -> str:
     """The current view of a run, for a reader who has seen none of it.
 
@@ -1539,7 +1555,7 @@ def render_current(state: dict, path: Path) -> str:
                 str(r.get("model") or ""),
                 f"effort {r['effort']}" if r.get("effort") else "",
                 f"{session['output_tokens']} output tokens" if session.get("output_tokens") else "",
-                f"${r['costUsd']:.2f}" if isinstance(r.get("costUsd"), (int, float)) else "",
+                cost_label(n, r, session),
                 f"{r['rounds']} deliveries" if (r.get("rounds") or 0) > 1 else "",
                 (
                     f"{r['pushbacks']} pushback{'s' if r['pushbacks'] != 1 else ''}"

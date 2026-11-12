@@ -287,10 +287,18 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
             }
         )
 
-    def close(node: str, claim: dict, end: dict, outcome: str, review: dict | None = None) -> None:
+    def close(node: str, claim: dict, end: dict, outcome: str, review: dict | None = None) -> str:
+        """Project one ended attempt and return its trace id.
+
+        A trace is sent once, so a trace must never change after it is first projected. When an
+        attempt already has its trace (it was released, and its review's verdict arrived later),
+        the later ending becomes a trace of its own, tied to the same node and attempt.
+        """
         kind = str(plan.nodes.get(node, {}).get("kind") or "task")
         attempt = str(claim.get("attempt") or "legacy")
         tid = trace_id(slug, node, attempt)
+        if tid in traces:
+            tid = _hex(SERVICE, slug, node, attempt, "later", str(end.get("review") or end.get("at")), length=32)
         start = _nanos(claim.get("at")) or _nanos(end.get("at")) or 0
         finish = _nanos(end.get("at")) or start
         source = review or end
@@ -378,6 +386,7 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
                 )
             )
         traces[tid] = {"node": node, "attempt": attempt, "outcome": outcome, "spans": spans}
+        return tid
 
     claims: dict[tuple[str, str], dict] = {}  # every claim, by (node, attempt)
     current: dict[str, str] = {}  # node -> trace id of its live delivery
@@ -394,8 +403,7 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
             # still a judgment and is sent as that attempt's, never as the newer one's.
             attempt = str(event.get("attempt") or (open_claim.get(node) or {}).get("attempt") or "legacy")
             claim = claims.get((node, attempt)) or {"at": event.get("at"), "attempt": attempt}
-            close(node, claim, event, f"review-{event.get('outcome')}", review=event)
-            tid = trace_id(slug, node, attempt)
+            tid = close(node, claim, event, f"review-{event.get('outcome')}", review=event)
             score(tid, "dag_review_verdict", str(event.get("outcome")), "CATEGORICAL", at, str(event.get("review")))
             score(tid, "dag_review_findings", len(event.get("findings") or []), "NUMERIC", at, str(event.get("review")))
             if event.get("outcome") == "pass":
@@ -410,8 +418,7 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
                 continue  # a gate's delivery restates its review, which was sent above
             rounds[node] = rounds.get(node, 0) + 1
             claim = claim or {"at": event.get("at"), "attempt": attempt, "agent": event.get("agent")}
-            close(node, claim, event, "delivered" if event.get("verify_ok") is not False else "verify-failed")
-            tid = trace_id(slug, node, attempt)
+            tid = close(node, claim, event, "delivered" if event.get("verify_ok") is not False else "verify-failed")
             deliveries[(node, attempt)] = tid
             if event.get("verify_ok") is not False:
                 current[node] = tid
