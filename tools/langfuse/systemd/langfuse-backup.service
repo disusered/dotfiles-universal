@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up Langfuse PostgreSQL (users, project, keys, dashboards)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.dotfiles/tools/langfuse/scripts/backup
+UMask=0077

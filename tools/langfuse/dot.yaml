@@ -1,0 +1,29 @@
+linux[whoami.distro^="Arch"]:
+  installs:
+    cmd: |
+      set -euo pipefail
+      ~/.dotfiles/tools/langfuse/scripts/init
+      mkdir -p ~/.config/containers/systemd
+      ~/.rotz/bin/rotz link /tools/langfuse -f
+      podman pull docker.langfuse.com/langfuse/langfuse:4.78.0
+      podman pull docker.langfuse.com/langfuse/langfuse-worker:4.78.0
+      podman pull docker.io/clickhouse/clickhouse-server:26.3.62.3
+      podman pull docker.io/library/postgres:17
+      podman pull docker.io/library/redis:7-alpine
+      podman pull cgr.dev/chainguard/minio@sha256:a697f71bfd66a04519dcab6c68991fc29da077969eac3af5e26983e81e44a16a
+      systemctl --user daemon-reload
+      systemctl --user restart langfuse.service
+      systemctl --user enable --now langfuse-backup.timer
+    depends:
+      - /packages/podman
+  links:
+    quadlet/langfuse.network: ~/.config/containers/systemd/langfuse.network
+    quadlet/langfuse.container: ~/.config/containers/systemd/langfuse.container
+    quadlet/langfuse-worker.container: ~/.config/containers/systemd/langfuse-worker.container
+    quadlet/langfuse-postgres.container: ~/.config/containers/systemd/langfuse-postgres.container
+    quadlet/langfuse-clickhouse.container: ~/.config/containers/systemd/langfuse-clickhouse.container
+    quadlet/langfuse-redis.container: ~/.config/containers/systemd/langfuse-redis.container
+    quadlet/langfuse-minio.container: ~/.config/containers/systemd/langfuse-minio.container
+    systemd/langfuse-backup.service: ~/.config/systemd/user/langfuse-backup.service
+    systemd/langfuse-backup.timer: ~/.config/systemd/user/langfuse-backup.timer
+    scripts/backup: ~/.local/bin/langfuse-backup

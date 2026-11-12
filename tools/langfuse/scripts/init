@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Initialize private Langfuse settings without replacing existing secrets."""
+import os
+import secrets
+import subprocess
+import uuid
+from pathlib import Path
+
+HOST = "langfuse.disusered.com"
+DATA = Path("/data/langfuse")
+STORES = ("postgres", "clickhouse", "clickhouse-logs", "redis", "minio", "backups")
+# Databases rewrite in place; copy-on-write fragments them on btrfs.
+NO_COW = ("postgres", "clickhouse")
+
+os.umask(0o077)
+config = Path.home() / ".config/langfuse"
+config.mkdir(parents=True, exist_ok=True)
+
+if not DATA.is_dir() or not os.access(DATA, os.W_OK):
+    raise SystemExit(
+        f"{DATA} is missing or not writable. Create it once with:\n"
+        f"  sudo install -d -o {os.getuid()} -g {os.getgid()} {DATA}"
+    )
+for name in STORES:
+    path = DATA / name
+    created = not path.exists()
+    path.mkdir(exist_ok=True)
+    if created and name in NO_COW:
+        # Only takes effect on an empty directory; harmless off btrfs.
+        subprocess.run(["chattr", "+C", str(path)], check=False, stderr=subprocess.DEVNULL)
+
+files = {
+    name: config / name
+    for name in ("postgres.env", "clickhouse.env", "minio.env", "redis.conf", "langfuse.env", "init.env")
+}
+present = [path.exists() for path in files.values()]
+if any(present) and not all(present):
+    raise SystemExit("Incomplete existing Langfuse configuration; restore the missing files before retrying.")
+
+if not any(present):
+    email = os.environ.get("LANGFUSE_INIT_USER_EMAIL") or subprocess.run(
+        ["git", "config", "--global", "user.email"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if not email:
+        raise SystemExit("Set LANGFUSE_INIT_USER_EMAIL to the first user's email address and retry.")
+
+    def env(pairs):
+        return "\n".join(f"{key}={value}" for key, value in pairs) + "\n"
+
+    # Hex tokens are safe unquoted in env files and inside connection URLs.
+    postgres, clickhouse, redis, minio = (secrets.token_hex(24) for _ in range(4))
+    files["postgres.env"].write_text(env([
+        ("POSTGRES_USER", "postgres"),
+        ("POSTGRES_PASSWORD", postgres),
+        ("POSTGRES_DB", "postgres"),
+        ("TZ", "UTC"),
+        ("PGTZ", "UTC"),
+    ]))
+    files["clickhouse.env"].write_text(env([
+        ("CLICKHOUSE_DB", "default"),
+        ("CLICKHOUSE_USER", "clickhouse"),
+        ("CLICKHOUSE_PASSWORD", clickhouse),
+    ]))
+    files["minio.env"].write_text(env([
+        ("MINIO_ROOT_USER", "minio"),
+        ("MINIO_ROOT_PASSWORD", minio),
+    ]))
+    files["redis.conf"].write_text(f"requirepass {redis}\nmaxmemory-policy noeviction\ndir /data\n")
+    s3 = [
+        (f"LANGFUSE_S3_{use}_UPLOAD_{key}", value)
+        for use, prefix in (("EVENT", "events/"), ("MEDIA", "media/"))
+        for key, value in (
+            ("BUCKET", "langfuse"),
+            ("REGION", "auto"),
+            ("ACCESS_KEY_ID", "minio"),
+            ("SECRET_ACCESS_KEY", minio),
+            ("ENDPOINT", "http://minio:9000"),
+            ("FORCE_PATH_STYLE", "true"),
+            ("PREFIX", prefix),
+        )
+    ]
+    files["langfuse.env"].write_text(env([
+        ("NEXTAUTH_URL", f"https://{HOST}"),
+        ("NEXTAUTH_SECRET", secrets.token_hex(32)),
+        ("SALT", secrets.token_hex(32)),
+        ("ENCRYPTION_KEY", secrets.token_hex(32)),
+        ("DATABASE_URL", f"postgresql://postgres:{postgres}@postgres:5432/postgres"),
+        ("CLICKHOUSE_MIGRATION_URL", "clickhouse://clickhouse:9000"),
+        ("CLICKHOUSE_URL", "http://clickhouse:8123"),
+        ("CLICKHOUSE_USER", "clickhouse"),
+        ("CLICKHOUSE_PASSWORD", clickhouse),
+        ("CLICKHOUSE_CLUSTER_ENABLED", "false"),
+        ("REDIS_HOST", "redis"),
+        ("REDIS_PORT", "6379"),
+        ("REDIS_AUTH", redis),
+        *s3,
+        ("LANGFUSE_S3_BATCH_EXPORT_ENABLED", "false"),
+        ("TELEMETRY_ENABLED", "false"),
+        ("AUTH_DISABLE_SIGNUP", "true"),
+    ]))
+    files["init.env"].write_text(env([
+        ("LANGFUSE_INIT_ORG_ID", "personal"),
+        ("LANGFUSE_INIT_ORG_NAME", "Personal"),
+        ("LANGFUSE_INIT_PROJECT_ID", "brain"),
+        ("LANGFUSE_INIT_PROJECT_NAME", "Brain"),
+        ("LANGFUSE_INIT_PROJECT_PUBLIC_KEY", f"pk-lf-{uuid.uuid4()}"),
+        ("LANGFUSE_INIT_PROJECT_SECRET_KEY", f"sk-lf-{uuid.uuid4()}"),
+        ("LANGFUSE_INIT_USER_EMAIL", email),
+        ("LANGFUSE_INIT_USER_NAME", email.split("@")[0]),
+        ("LANGFUSE_INIT_USER_PASSWORD", secrets.token_urlsafe(24)),
+    ]))
+
+for name, path in files.items():
+    # Redis drops to its own user inside the container and must still read its
+    # bind-mounted config; the 0700 parent directory keeps it private on the host.
+    path.chmod(0o644 if name == "redis.conf" else 0o600)
+config.chmod(0o700)
+print("Langfuse private configuration ready.")

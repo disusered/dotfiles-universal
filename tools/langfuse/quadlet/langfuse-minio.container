@@ -1,0 +1,29 @@
+[Unit]
+Description=Langfuse MinIO (raw event and media object storage)
+
+# The image defaults to an unprivileged user that cannot write the bind mount.
+# Container root is the invoking user under rootless Podman, so objects stay
+# owned by that user on the host. Not published: only web and worker use it.
+[Container]
+ContainerName=langfuse-minio
+Image=cgr.dev/chainguard/minio@sha256:a697f71bfd66a04519dcab6c68991fc29da077969eac3af5e26983e81e44a16a
+Pull=missing
+Network=langfuse.network
+NetworkAlias=minio
+User=0:0
+EnvironmentFile=%h/.config/langfuse/minio.env
+Volume=/data/langfuse/minio:/data
+Entrypoint=sh
+Exec=-c 'mkdir -p /data/langfuse && exec minio server --address :9000 --console-address :9001 /data'
+HealthCmd=mc ready local
+HealthStartPeriod=10s
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=10
+Notify=healthy
+NoNewPrivileges=true
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=900

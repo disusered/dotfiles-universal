@@ -1,0 +1,26 @@
+[Unit]
+Description=Langfuse Redis (cache and job queue)
+
+# The password lives in redis.conf rather than on the command line, so it
+# appears in neither the unit nor the process list.
+[Container]
+ContainerName=langfuse-redis
+Image=docker.io/library/redis:7-alpine
+Pull=missing
+Network=langfuse.network
+NetworkAlias=redis
+Volume=%h/.config/langfuse/redis.conf:/usr/local/etc/redis/redis.conf:ro
+Volume=/data/langfuse/redis:/data
+Exec=redis-server /usr/local/etc/redis/redis.conf
+HealthCmd=redis-cli ping
+HealthStartPeriod=10s
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=10
+Notify=healthy
+NoNewPrivileges=true
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=900

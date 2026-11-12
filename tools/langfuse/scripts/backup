@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Dump Langfuse's PostgreSQL database and keep the newest 14 dumps.
+# Trace data in ClickHouse and MinIO is deliberately not backed up.
+set -euo pipefail
+umask 077
+backup_dir=/data/langfuse/backups
+keep=14
+mkdir -p "$backup_dir"
+exec 9>"$backup_dir/.lock"
+flock -n 9 || exit 0
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+dump="$backup_dir/langfuse-postgres-$stamp.dump"
+podman exec langfuse-postgres pg_dump --username postgres --format custom postgres > "$dump.partial"
+mv "$dump.partial" "$dump"
+# Names sort by timestamp, so everything after the newest $keep is old.
+find "$backup_dir" -maxdepth 1 -name 'langfuse-postgres-*.dump' | sort -r | tail -n "+$((keep + 1))" | xargs -r rm --
+printf 'Langfuse backup: %s\n' "$dump"

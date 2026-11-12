@@ -1,0 +1,23 @@
+[Unit]
+Description=Langfuse PostgreSQL (users, projects, keys, dashboards)
+
+[Container]
+ContainerName=langfuse-postgres
+Image=docker.io/library/postgres:17
+Pull=missing
+Network=langfuse.network
+NetworkAlias=postgres
+EnvironmentFile=%h/.config/langfuse/postgres.env
+Volume=/data/langfuse/postgres:/var/lib/postgresql/data
+HealthCmd=pg_isready -U postgres
+HealthStartPeriod=30s
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=10
+Notify=healthy
+NoNewPrivileges=true
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=900

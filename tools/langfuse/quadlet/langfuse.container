@@ -1,0 +1,33 @@
+[Unit]
+Description=Langfuse web (UI and public API)
+Requires=langfuse-postgres.service langfuse-clickhouse.service langfuse-redis.service langfuse-minio.service
+After=langfuse-postgres.service langfuse-clickhouse.service langfuse-redis.service langfuse-minio.service
+Wants=langfuse-worker.service
+
+[Container]
+ContainerName=langfuse
+Image=docker.langfuse.com/langfuse/langfuse:4.78.0
+Pull=missing
+Network=langfuse.network
+NetworkAlias=langfuse-web
+PublishPort=127.0.0.1:43150:3000
+EnvironmentFile=%h/.config/langfuse/langfuse.env
+EnvironmentFile=%h/.config/langfuse/init.env
+Environment=HOSTNAME=0.0.0.0
+# Web applies the database migrations before it serves. Reporting healthy only
+# then lets the worker, ordered after this unit, start against a ready schema.
+HealthCmd=wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/public/health
+HealthStartPeriod=120s
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=30
+Notify=healthy
+NoNewPrivileges=true
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=900
+
+[Install]
+WantedBy=default.target

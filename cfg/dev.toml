@@ -19,6 +19,12 @@ units = [
   "romm.service",
   "romm-db.service",
   "searxng.service",
+  "langfuse.service",
+  "langfuse-worker.service",
+  "langfuse-minio.service",
+  "langfuse-redis.service",
+  "langfuse-clickhouse.service",
+  "langfuse-postgres.service",
 ]
 containers = [
   "xbol-smtp4dev",

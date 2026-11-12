@@ -1,0 +1,20 @@
+[Unit]
+Description=Langfuse worker (asynchronous event processing)
+Requires=langfuse-postgres.service langfuse-clickhouse.service langfuse-redis.service langfuse-minio.service
+After=langfuse-postgres.service langfuse-clickhouse.service langfuse-redis.service langfuse-minio.service
+# Web applies the migrations; start only once it reports healthy.
+After=langfuse.service
+
+[Container]
+ContainerName=langfuse-worker
+Image=docker.langfuse.com/langfuse/langfuse-worker:4.78.0
+Pull=missing
+Network=langfuse.network
+NetworkAlias=langfuse-worker
+EnvironmentFile=%h/.config/langfuse/langfuse.env
+NoNewPrivileges=true
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=900
