@@ -398,6 +398,33 @@ def changed_inputs(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     return names or ["the plan"]
 
 
+def delivery_cost(delivery: dict | None) -> dict[str, Any]:
+    """A delivery's cost and where the figure came from, for every view of a run.
+
+    The cost a session's own record states comes first. A gate's cost comes from its review
+    receipt. A figure the dispatcher typed is used only when nothing was measured, is labelled as
+    typed, and is kept in its own field so that no view adds it to measured spending.
+    """
+    out: dict[str, Any] = {"costUsd": None, "costBasis": None, "typedCostUsd": None}
+    if not delivery:
+        return out
+
+    def number(value: Any) -> float | None:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    raw = delivery.get("session")
+    session: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    measured, typed = number(session.get("cost_usd")), number(delivery.get("cost_usd"))
+    if delivery.get("review") and typed is not None:
+        return {**out, "costUsd": typed, "costBasis": "from the review receipt"}
+    if measured is not None:
+        basis = session.get("cost_basis") or "basis not stated"
+        return {"costUsd": measured, "costBasis": f"measured ({basis})", "typedCostUsd": typed}
+    if typed is not None:
+        return {"costUsd": None, "costBasis": "typed by the dispatcher", "typedCostUsd": typed}
+    return out
+
+
 def finding_covers(finding: dict, key: str) -> bool:
     """Whether a finding was raised against `key`: by name, or on a block whose review covered it."""
     if finding.get("node"):
@@ -655,7 +682,7 @@ class Plan:
             "pushbacks": len(pushbacks),
             "model": ref.get("model") if ref else None,
             "tokens": ref.get("tokens") if ref else None,
-            "costUsd": ref.get("cost_usd") if ref else None,
+            **delivery_cost(ref),
             "deliveredAt": latest.get("at") if latest else None,
             "handoff": latest.get("handoff") if latest else None,
             "harness": ref.get("harness") if ref else None,
@@ -1438,13 +1465,11 @@ def cost_label(node: dict, receipt: dict, session: dict) -> str:
     The cost a session's own record states is shown first. A figure the dispatcher typed is
     shown only when nothing was measured, and says so: it never stands in for a measurement.
     """
-    measured = session.get("cost_usd")
-    if isinstance(measured, (int, float)) and not isinstance(measured, bool):
-        return f"${measured:.2f} measured ({session.get('cost_basis') or 'basis not stated'})"
-    typed = receipt.get("costUsd")
-    if isinstance(typed, (int, float)) and not isinstance(typed, bool):
-        source = "from the review receipt" if node.get("kind") == "gate" else "typed by the dispatcher"
-        return f"${typed:.2f} {source}"
+    cost, typed = receipt.get("costUsd"), receipt.get("typedCostUsd")
+    if isinstance(cost, (int, float)):
+        return f"${cost:.2f} {receipt.get('costBasis') or ''}".strip()
+    if isinstance(typed, (int, float)):
+        return f"${typed:.2f} typed by the dispatcher"
     return ""
 
 
@@ -1607,6 +1632,13 @@ def do_check(plan: Plan) -> tuple[int, str]:
         g_ok = sum(1 for g in gaps if g in covered)
         cov = f"; coverage: REQ {r_ok}/{len(reqs)}, GAP {g_ok}/{len(gaps)}"
     lines.append(f"ok: {len(plan.nodes)} nodes, {edges} edges; sinks: {', '.join(sinks)}{cov}")
+    sealed = plan.seal()
+    if sealed:
+        promised = sealed.get("promises") or {}
+        lines.append(
+            f"sealed by {sealed.get('by')}: {len(promised.get('outcomes') or {})} outcome(s), "
+            f"{len(promised.get('requirements') or [])} requirement(s); the plan matches its seal"
+        )
     return 0, "\n".join(lines)
 
 

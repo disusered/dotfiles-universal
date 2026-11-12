@@ -42,7 +42,7 @@ Work through these in order. Each ends on a condition you can check.
 
 9. **Have a fresh session check the plan against the sources.** Launch a session that has seen none of your work. Give it the sources and the release documents, and ask two things: which capability in the sources has no line in the release, and what the strongest source-supported reading is that differs from yours, with its visible consequence. *Done when* each finding is repaired, or is on the confirmation page with your reason for disagreeing.
 
-10. **Ask for the seal.** Show Carlos one page that leads with what his seal authorises, then what he will be able to demonstrate, then the interpretations that matter most, then what is left out, then that the first demonstration does not finish the release. Give him the command: `dag.py <plan.yaml> seal --note "<his words>"`. He runs it; you never do. *Done when* `check` reports the seal, or he has told you what to change.
+10. **Ask for the seal.** Show Carlos one page that leads with what his seal authorises, then what he will be able to demonstrate, then the interpretations that matter most, then what is left out, then that the first demonstration does not finish the release. Give him the command: `dag.py <plan.yaml> seal --note "<his words>"`. He runs it; you never do. *Done when* `check` prints a line that begins `sealed by`, or he has told you what to change.
 
 11. **Hand over.** Write `handoffs/PLANNING.md` with the five handoff sections (Result, Evidence, Decisions, Open, Next) and tell Carlos to open a new session with `orchestrator.md` and the plan path.
 

@@ -516,8 +516,12 @@ def build_artifact_dict(plan: "Plan", *, slug: str | None = None) -> dict[str, A
         gap_total = len(gaps)
         gap_covered = sum(1 for g in gaps if g in covered)
 
+    # The total is measured spending only: what a session's own record or a review receipt
+    # states. A figure a dispatcher typed for a delivery with no measurement is kept apart.
     total_cost = 0.0
     has_cost = False
+    typed_cost = 0.0
+    has_typed = False
     total_rounds = 0
     total_pushbacks = 0
     for item in metric_nodes:
@@ -527,6 +531,9 @@ def build_artifact_dict(plan: "Plan", *, slug: str | None = None) -> dict[str, A
         if rec.get("costUsd") is not None:
             has_cost = True
             total_cost += float(rec["costUsd"])
+        elif rec.get("typedCostUsd") is not None:
+            has_typed = True
+            typed_cost += float(rec["typedCostUsd"])
 
     total_nodes = len(metric_nodes)
     done_nodes = sum(1 for n in metric_nodes if n["state"] == "done")
@@ -548,6 +555,8 @@ def build_artifact_dict(plan: "Plan", *, slug: str | None = None) -> dict[str, A
         "gapTotal": gap_total,
         "gapCovered": gap_covered,
     }
+    if has_typed:
+        summary_obj["dispatcherTypedCostUsd"] = round(typed_cost, 4)
     if has_composite:
         summary_obj["directNodes"] = len(nodes_out)
         summary_obj["subplanCount"] = sum(1 for n in nodes_out if n["kind"] == "subplan")

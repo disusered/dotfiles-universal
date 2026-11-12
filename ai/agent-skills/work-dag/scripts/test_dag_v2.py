@@ -466,7 +466,9 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertEqual(code, 0, msg)
         self.assertIn("now ready: step-b", msg)
         rec = dag.Plan(p_path).node_receipt("step-a")
-        self.assertEqual((rec["agent"], rec["model"], rec["tokens"], rec["costUsd"]), ("flash-builder", "gemini-flash", 7, 0.01))
+        self.assertEqual((rec["agent"], rec["model"], rec["tokens"]), ("flash-builder", "gemini-flash", 7))
+        # A cost the dispatcher typed is kept, labelled, and is not the measured cost.
+        self.assertEqual((rec["costUsd"], rec["typedCostUsd"], rec["costBasis"]), (None, 0.01, "typed by the dispatcher"))
         self.assertEqual((rec["verifyCmd"], rec["verifyOkAtDelivery"]), ("test -s a.txt", True))
         (delivery,) = node_events(p_path, "step-a", "deliver")
         self.assertEqual(delivery["attempt"], attempt_a)
@@ -1293,6 +1295,8 @@ class TestWorkDagV2(unittest.TestCase):
         seal = dag.Plan(p_path).seal()
         self.assertEqual((seal["by"], seal["note"]), ("carlos", "both, in full"))
         self.assertEqual(dag.Plan(p_path).check()[0], [])
+        # `check` says so, which is the end condition the planner's brief names.
+        self.assertIn("sealed by carlos: 1 outcome(s), 2 requirement(s)", cli(p_path, "check").stdout)
         token = build(p_path, "build", out)
         self.assertTrue(token)
 
@@ -1675,10 +1679,20 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertIn("$0.40 measured (sdk-list-price)", delivered)
         self.assertNotIn("$99.00", delivered)
         self.assertIn("$3.00 typed by the dispatcher", delivered)
-        dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("findings", (finding("F1", "step-b", "b is wrong"),)))
-        self.assertIn("b is wrong", text().split("## Open review findings")[1])
-        dag.do_pushback(dag.Plan(p_path), "step-b", "block-gate", "F1")
-        build(p_path, "step-b", self.art_b, "beta fixed")
+        dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("findings", (finding("F1", "step-a", "a is wrong"),)))
+        self.assertIn("a is wrong", text().split("## Open review findings")[1])
+
+        # A pushback and its cascade write the file themselves. It is read straight after them,
+        # before any other event, so removing that write would fail here.
+        code, msg = dag.do_pushback(dag.Plan(p_path), "step-a", "block-gate", "F1")
+        self.assertEqual(code, 0, msg)
+        self.assertIn("cascaded to: step-b", msg)
+        reopened = text()
+        self.assertIn("- **Step A** (`step-a`)", reopened.split("## Ready to start")[1].split("##")[0])
+        self.assertIn("**Step B** (`step-b`) waits on: step-a", reopened.split("## Waiting on other work")[1])
+        self.assertNotIn("## Delivered", reopened)
+        build(p_path, "step-a", self.art_a, "alpha fixed", session=str(session), cost_usd=99.0)
+        build(p_path, "step-b", self.art_b, "beta", cost_usd=3.0)
         dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))
         self.assertNotIn("## Open review findings", text())
         build(p_path, "sink-out", p_path.parent / "out.txt", "v1")
@@ -1688,6 +1702,20 @@ class TestWorkDagV2(unittest.TestCase):
         shown = dag.attempt_of(dag.Plan(p_path).latest_delivery("sink-out"))
         dag.do_accept(dag.Plan(p_path), "sink-out", shown)
         self.assertIn("Nothing needs carlos right now.", text())
+
+        # The Portal view totals measured spending only. Step A's session stated $0.40 and the
+        # passing review $0.25; the $3 typed for step B is kept apart, and the $99 typed beside
+        # step A's measurement is in neither figure.
+        out = self.base / "artifact.json"
+        code, msg = portal_export.do_export_artifact(dag.Plan(p_path), slug=None, output=out)
+        self.assertEqual(code, 0, msg)
+        data = json.loads(out.read_text(encoding="utf-8"))["data"]
+        self.assertEqual(data["summary"]["totalCostUsd"], 0.65)
+        self.assertEqual(data["summary"]["dispatcherTypedCostUsd"], 3.0)
+        receipts = {n["id"]: n["receipt"] for n in data["nodes"]}
+        self.assertEqual((receipts["step-a"]["costUsd"], receipts["step-a"]["costBasis"]), (0.4, "measured (sdk-list-price)"))
+        self.assertEqual((receipts["step-b"]["costUsd"], receipts["step-b"]["typedCostUsd"]), (None, 3.0))
+        self.assertEqual(receipts["block-gate"]["costBasis"], "from the review receipt")
 
 
 class TestMeasurement(unittest.TestCase):
