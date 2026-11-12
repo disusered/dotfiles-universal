@@ -169,6 +169,16 @@ def measures(run: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def ran_as(config: dict[str, Any], measured: dict[str, Any]) -> dict[str, Any]:
+    """The configuration a case actually ran under. When the launcher read the model from the
+    session's own record (Codex picks its own), that model replaces the name that was asked
+    for, which is kept beside it: runs are compared and published by the model that ran."""
+    model = measured.get("model")
+    if not isinstance(model, str) or not model or model == config.get("model"):
+        return config
+    return {**config, "model": model, "requested_model": config.get("requested_model") or config.get("model")}
+
+
 def run_case(case: dict[str, Any], config: dict[str, Any], out: Path) -> dict[str, Any]:
     started = datetime.now(timezone.utc)
     review_id = f"eval-{case['id']}-{started.strftime('%Y%m%dT%H%M%SZ')}"
@@ -198,12 +208,14 @@ def run_case(case: dict[str, Any], config: dict[str, Any], out: Path) -> dict[st
     text = str(run.get("text") or "")
     verdict, malformed = (None, None) if failure else dag.parse_verdict(text, review_id, reviewable)
     (out / f"{case['id']}.md").write_text(text + "\n", encoding="utf-8")
+    measured = measures(run)
     result.update(
         {
             "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
             "verdict": verdict,
-            "measures": measures(run),
+            "config": ran_as(config, measured),
+            "measures": measured,
             "scores": score_verdict(case, verdict, failure or (f"malformed verdict: {malformed}" if malformed else None)),
         }
     )
@@ -238,6 +250,10 @@ def summarize(label: str, doc: dict[str, Any], config: dict[str, Any], results: 
         return round(sum(values), 4) if values and all(isinstance(v, (int, float)) for v in values) else None
 
     recalled = [r["scores"]["eval_findings_recalled"] for r in results if r["scores"]["eval_findings_recalled"] is not None]
+    # The run's configuration names the model its cases ran on, when they agree on one.
+    ran = {json.dumps(r.get("config") or {}, sort_keys=True) for r in results if not r.get("skipped")}
+    if len(ran) == 1:
+        config = json.loads(next(iter(ran)))
     summary = {
         "label": label,
         "dataset": doc["dataset"],
@@ -387,6 +403,7 @@ def rescore(doc: dict[str, Any], out: Path, publish: bool = False) -> list[dict[
                 continue
             failure = (r.get("scores") or {}).get("detail", {}).get("failure")
             r["scores"] = score_verdict(cases[r["case"]], r.get("verdict"), failure)
+            r["config"] = ran_as(r.get("config") or old["config"], r.get("measures") or {})
             case_path.write_text(json.dumps(r, indent=2, default=str) + "\n", encoding="utf-8")
             results.append(r)
         summary = summarize(old["label"], doc, old["config"], results, path.parent)

@@ -343,6 +343,8 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
             "repoRev": end.get("repo_rev"),
             "handoff": bool(end.get("handoff")) if end.get("event") == "deliver" else None,
             "review": (review or {}).get("review"),
+            # Kept beside the model that ran, when the two differ (Codex picks its own).
+            "requestedModel": source.get("requested_model") if source.get("requested_model") != model else None,
             "usageSource": session.get("usage_source") or ("receipt" if details else "unknown"),
             "costBasis": basis or "not-stated",
             "costStatus": "calculated-estimate" if isinstance(cost, (int, float)) else "unknown",

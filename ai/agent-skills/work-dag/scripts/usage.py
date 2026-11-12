@@ -214,9 +214,12 @@ def sdk_receipt(doc: dict[str, Any]) -> dict[str, Any]:
     }
     cost = body.get("total_cost_usd")
     if isinstance(cost, (int, float)) and not isinstance(cost, bool):
-        # The SDK prices at list rates whichever way the account is billed.
+        # A basis the record states is kept: a list-price estimate of a subscription session,
+        # where nothing was charged, must not become a metered cost by being read here. With
+        # none stated, the figure is the SDK's, which prices at list rates however the account
+        # is billed.
         out["cost_usd"] = float(cost)
-        out["cost_basis"] = "sdk-list-price"
+        out["cost_basis"] = str(body.get("cost_basis") or doc.get("cost_basis") or "sdk-list-price")
     return out
 
 

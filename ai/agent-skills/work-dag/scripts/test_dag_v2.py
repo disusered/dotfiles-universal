@@ -146,7 +146,10 @@ class FakeReviewer:
 
 class TestWorkDagV2(unittest.TestCase):
     def setUp(self) -> None:
+        # The suite may itself run as a plan's verify command, inside the engine. It must then
+        # behave exactly as it does on its own, so neither engine flag reaches the tests.
         self._prev_verifying = os.environ.pop("DAG_VERIFYING", None)
+        self._prev_snapshot = os.environ.pop("DAG_SNAPSHOT", None)
         dag.clear_plan_cache()
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.base = Path(self.tmp.name)
@@ -155,8 +158,32 @@ class TestWorkDagV2(unittest.TestCase):
         os.environ.pop("DAG_VERIFYING", None)
         if self._prev_verifying is not None:
             os.environ["DAG_VERIFYING"] = self._prev_verifying
+        if self._prev_snapshot is not None:
+            os.environ["DAG_SNAPSHOT"] = self._prev_snapshot
         dag.clear_plan_cache()
         self.tmp.cleanup()
+
+    def test_the_event_written_status_runs_verify_as_a_delivery_does(self) -> None:
+        # A verify command that runs engine code behaves differently if the engine's own
+        # "taking a snapshot" flag reaches it. This one fails whenever it sees that flag.
+        plan_dir = self.base / "self-verify"
+        p_path = plan_dir / "plan.yaml"
+        node = {**task("Make"), "verify": 'test -z "$DAG_SNAPSHOT" && test -s out.txt'}
+        write_yaml(p_path, {"title": "Self verify", "owner": "carlos", "nodes": {"make": node, "ship": task("Ship", ("make",))}})
+        out = plan_dir / "out.txt"
+        build(p_path, "make", out, "made")
+
+        # Read the file the delivery event wrote. Nothing asks for a refresh.
+        written = (plan_dir / "current.md").read_text(encoding="utf-8")
+        self.assertIn("1 of 2 nodes are done", written)
+        self.assertIn("**Make** (`make`)", written.split("## Delivered")[1])
+        self.assertIn("**Ship** (`ship`)", written.split("## Ready to start")[1].split("##")[0])
+        self.assertNotIn("does not resolve or its verify fails", written)
+        # It says what `status` says: the event-written file and a fresh view agree.
+        _, fresh = dag.do_status(dag.Plan(p_path))
+        self.assertEqual(written, fresh)
+        self.assertNotIn("DAG_SNAPSHOT", dag.verify_env())
+        self.assertEqual(dag.verify_env()["DAG_VERIFYING"], "1")
 
     def gate_plan(self, name: str = "alpha-plan") -> Path:
         """step-a -> step-b -> block-gate -> sink-out, with a real verify on step-a."""
@@ -1576,6 +1603,20 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertEqual((got["usage_source"], got["cost_usd"], got["cost_basis"]), ("receipt", 0.25, "sdk-list-price"))
         self.assertEqual((got["model"], got["effort"], got["output_tokens"]), ("claude-fable-5-2", "max", 20))
 
+        # A receipt that states its own basis keeps it: a subscription estimate read as a
+        # worker's session record is still an estimate, and is not counted as a charge.
+        estimate = self.base / "estimate.json"
+        estimate.write_text(json.dumps({"usage": {"input_tokens": 1, "output_tokens": 2}, "total_cost_usd": 0.7,
+                                        "cost_basis": "list-price-estimate-on-subscription"}), encoding="utf-8")
+        got = usage.measure(str(estimate))
+        self.assertEqual((got["cost_usd"], got["cost_basis"]), (0.7, "list-price-estimate-on-subscription"))
+        nested = self.base / "review-receipt.json"
+        nested.write_text(json.dumps({"terminal": {**GOOD_META, "cost_basis": "list-price-estimate-on-subscription"}}), encoding="utf-8")
+        self.assertEqual(usage.measure(str(nested))["cost_basis"], "list-price-estimate-on-subscription")
+        cost = dag.delivery_cost({"session": got})
+        self.assertEqual((cost["costUsd"], cost["charged"]), (0.7, False))
+        self.assertTrue(dag.delivery_cost({"session": usage.measure(str(receipt))})["charged"])
+
         # Unknown stays unknown: it is not zero, and it never stops a delivery.
         self.assertEqual(usage.measure("no-such-session-anywhere")["usage_source"], "unknown")
         empty = self.base / "empty.jsonl"
@@ -1747,15 +1788,18 @@ class TestMeasurement(unittest.TestCase):
         }})
         (self.plan_dir / "out.txt").write_text("x", encoding="utf-8")
         # Set directly, not through mock: the tests call mock.patch.stopall between phases.
-        self._prev_host = os.environ.get("LANGFUSE_BASE_URL")
+        self._prev_env = {k: os.environ.get(k) for k in ("LANGFUSE_BASE_URL", "DAG_VERIFYING", "DAG_SNAPSHOT")}
         os.environ["LANGFUSE_BASE_URL"] = "https://lf.test"
+        os.environ.pop("DAG_VERIFYING", None)
+        os.environ.pop("DAG_SNAPSHOT", None)
 
     def tearDown(self) -> None:
         mock.patch.stopall()
-        if self._prev_host is None:
-            os.environ.pop("LANGFUSE_BASE_URL", None)
-        else:
-            os.environ["LANGFUSE_BASE_URL"] = self._prev_host
+        for key, value in self._prev_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
         dag.clear_plan_cache()
         self.tmp.cleanup()
 
@@ -2022,6 +2066,37 @@ class TestMeasurement(unittest.TestCase):
         table = evals.compare(self.base / "results")
         self.assertIn("| run-a | claude-code | m | high | 1/1 | 1/1 | n/a | 0 | $1.50 |", table)
 
+        # A run on Codex asks for a placeholder model. The launcher reads the model that ran,
+        # and that is the one the result, the summary, the comparison and Langfuse carry.
+        def codex_reply(**kwargs):
+            return run_result(verdict_text(kwargs["prompt"], "pass"), model="gpt-6-astra", total_cost_usd=None)
+
+        asked = {**config, "harness": "codex", "model": "codex-default"}
+        out_b = self.base / "results" / "run-b"
+        out_b.mkdir()
+        with mock.patch.object(council, "launch_review", side_effect=codex_reply):
+            on_codex = evals.run_case(case, asked, out_b)
+        self.assertEqual((on_codex["config"]["model"], on_codex["config"]["requested_model"]), ("gpt-6-astra", "codex-default"))
+        summary = evals.summarize("run-b", doc, asked, [on_codex], out_b)
+        self.assertEqual(summary["config"]["model"], "gpt-6-astra")
+        self.assertIn("| run-b | codex | gpt-6-astra | high |", evals.compare(self.base / "results"))
+        sent: list[dict] = []
+        with mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")), \
+                mock.patch.object(telemetry, "request", return_value=(200, {"id": "x"})), \
+                mock.patch.object(telemetry, "send_spans", side_effect=lambda creds, spans: sent.extend(spans) or (True, "200")), \
+                mock.patch.object(telemetry, "send_scores", return_value=(True, "202")):
+            evals.to_langfuse("run-b", doc, [on_codex])
+        attrs = {a["key"]: next(iter(a["value"].values())) for s in sent for a in s["attributes"]}
+        self.assertEqual(attrs["langfuse.observation.model.name"], "gpt-6-astra")
+        self.assertIn({"stringValue": "model:gpt-6-astra"}, attrs["langfuse.trace.tags"]["values"])
+        # A stored run that still names the placeholder is corrected when it is scored again.
+        stale = {**on_codex, "config": asked}
+        (out_b / "c1.json").write_text(json.dumps(stale), encoding="utf-8")
+        (out_b / "summary.json").write_text(json.dumps({"label": "run-b", "config": asked}), encoding="utf-8")
+        with mock.patch.object(evals, "to_langfuse", return_value={}):
+            rescored = {s["label"]: s for s in evals.rescore(doc, self.base / "results")}
+        self.assertEqual(rescored["run-b"]["config"]["model"], "gpt-6-astra")
+
         # Changed bytes are not the case any more: it is skipped, not replayed.
         (fixture / "f.txt").write_text("edited", encoding="utf-8")
         with mock.patch.object(council, "launch_review") as launch:
@@ -2133,6 +2208,9 @@ class TestMeasurement(unittest.TestCase):
         trace = next(t for t in got["traces"].values() if t["node"] == "gate")
         tags = next(a for a in trace["spans"][0]["attributes"] if a["key"] == "langfuse.trace.tags")
         self.assertIn({"stringValue": "model:gpt-6-astra"}, tags["value"]["arrayValue"]["values"])
+        # The name that was asked for travels beside it.
+        asked = next(a for a in trace["spans"][0]["attributes"] if a["key"] == "langfuse.observation.metadata.requestedModel")
+        self.assertEqual(asked["value"], {"stringValue": "codex-default"})
         self.assertEqual(dag.REVIEW_DEFAULTS["harness"], "claude-code")
         self.assertGreaterEqual(dag.REVIEW_DEFAULTS["max_budget_usd"], 8.0)
 

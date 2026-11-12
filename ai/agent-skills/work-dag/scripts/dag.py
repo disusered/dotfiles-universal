@@ -398,6 +398,20 @@ def changed_inputs(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     return names or ["the plan"]
 
 
+def verify_env() -> dict[str, str]:
+    """The environment a node's verify command runs in.
+
+    A verify command gets the same result whoever asks: a delivery, `status`, or the snapshot
+    taken to write the dashboard and current.md. `DAG_SNAPSHOT` marks that the engine is inside
+    such a snapshot and must not reach a verify command: one that runs engine code (this
+    engine's own test suite, for example) would behave differently under it and report a
+    delivered node as failing. `DAG_VERIFYING` tells a nested engine call not to verify again.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "DAG_SNAPSHOT"}
+    env["DAG_VERIFYING"] = "1"
+    return env
+
+
 def delivery_cost(delivery: dict | None) -> dict[str, Any]:
     """A delivery's cost and where the figure came from, for every view of a run.
 
@@ -1105,7 +1119,7 @@ class Plan:
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=VERIFY_TIMEOUT,
-                        env={**os.environ, "DAG_VERIFYING": "1"},
+                        env=verify_env(),
                     )
                     ok = proc.returncode == 0
                 except subprocess.TimeoutExpired:
@@ -1998,7 +2012,7 @@ def run_verify(plan: Plan, key: str) -> tuple[bool, int, str]:
             capture_output=True,
             text=True,
             timeout=VERIFY_TIMEOUT,
-            env={**os.environ, "DAG_VERIFYING": "1"},
+            env=verify_env(),
         )
         ok = proc.returncode == 0
         if not ok:
