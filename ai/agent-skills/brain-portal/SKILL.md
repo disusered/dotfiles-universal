@@ -71,11 +71,16 @@ When asked to deploy Brain Portal, its MCP tools, or `brain-agent`:
    committed `main`.
 2. Run `./scripts/deploy.sh` from `projects/brain-portal` (outside the sandbox
    so it can reach `~/.config/brain-portal/env` and the systemd user bus). It
-   exports the release, runs migrations and build, restarts
+   exports the release, runs migrations and build, and always restarts
    `brain-portal.service` (`127.0.0.1:43110`) and
-   `brain-portal-worker.service`, builds `@brain-portal/mcp` in the repository
-   checkout, and restarts `brain-portal-mcp.service` (`127.0.0.1:1937`) and
-   `brain-agent.service` (Pi Durable on `127.0.0.1:43140`).
+   `brain-portal-worker.service`. It copies the release's MCP build into the
+   repository checkout. It restarts `brain-portal-mcp.service`
+   (`127.0.0.1:1937`) only when that build or the lockfile changed, and
+   `brain-agent.service` (Pi Durable on `127.0.0.1:43140`) only when
+   `utilities/brain-agent` changed or has uncommitted changes. Either one also
+   restarts when it isn't running or nothing was recorded. It prints a line for
+   each service it keeps running. Records live in
+   `~/.local/state/brain-portal/deploy/`; delete one to force that restart.
 3. If only `utilities/brain-agent` or `apps/mcp` changed without a full web
    release, build `apps/mcp` (`pnpm --filter @brain-portal/mcp build`) and
    restart both companion services together:
