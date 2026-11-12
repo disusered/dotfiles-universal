@@ -102,3 +102,31 @@ la = ["log", "-r", "all()"]
 [--scope.user]
 name = "Carlos Rosquillas"
 email = "carlos@iteramind.com"
+
+[[--scope]]
+--when.environments = ["CLAUDECODE", "GIT_CONFIG_GLOBAL=/home/carlos/.dotfiles/tools/git/agents/claude.gitconfig"]
+
+[--scope.signing]
+key = "~/.ssh/agents/claude"
+backends.ssh.program = "ssh-keygen"
+
+[[--scope]]
+--when.environments = ["CODEX_SANDBOX", "CODEX_CI", "GIT_CONFIG_GLOBAL=/home/carlos/.dotfiles/tools/git/agents/codex.gitconfig"]
+
+[--scope.signing]
+key = "~/.ssh/agents/codex"
+backends.ssh.program = "ssh-keygen"
+
+[[--scope]]
+--when.environments = ["ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "GIT_CONFIG_GLOBAL=/home/carlos/.dotfiles/tools/git/agents/antigravity.gitconfig"]
+
+[--scope.signing]
+key = "~/.ssh/agents/antigravity"
+backends.ssh.program = "ssh-keygen"
+
+[[--scope]]
+--when.environments = ["GIT_CONFIG_GLOBAL=/home/carlos/.dotfiles/tools/git/agents/pi.gitconfig"]
+
+[--scope.signing]
+key = "~/.ssh/agents/pi"
+backends.ssh.program = "ssh-keygen"
