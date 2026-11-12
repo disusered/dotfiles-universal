@@ -25,8 +25,12 @@ What is never sent
 
 Rules this follows
   - Langfuse does not replace a trace or observation that is sent twice; it stores a duplicate.
-    Every span is therefore sent once, and `.telemetry/sent.jsonl` beside the plan records it.
-    Only attempts that have ended are sent, so an attempt is never sent half-finished.
+    Every span is therefore sent once per Langfuse instance, and `.telemetry/sent.jsonl` beside
+    the plan records it. One export runs at a time per plan. A send that may or may not have
+    arrived (a timeout, a killed process) is reported as unconfirmed and is not repeated unless
+    `--resend-unconfirmed` is given. Only attempts that have ended are sent.
+  - `readback` fails when an ended attempt was never exported, and compares observation ids and
+    score values, not counts.
   - Unknown usage is sent as unknown, never as zero. A cost is sent only when the session's own
     record states one, with its basis: a subscription session priced at list rates is an
     estimate, not a charge.
@@ -38,7 +42,7 @@ with `_FILE`; the systemd user credentials Brain Portal provisions under
 self-hosted instance those credentials belong to.
 
 Usage:
-  telemetry.py export <plan.yaml> [--environment NAME] [--dry-run]
+  telemetry.py export <plan.yaml> [--environment NAME] [--dry-run] [--resend-unconfirmed]
   telemetry.py readback <plan.yaml>
 """
 

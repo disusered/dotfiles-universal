@@ -28,8 +28,10 @@ if str(SCRIPT_DIR) not in sys.path:
 import council  # noqa: E402
 import dag  # noqa: E402
 import dashboard  # noqa: E402
+import evals  # noqa: E402
 import mcp_server  # noqa: E402
 import portal_export  # noqa: E402
+import telemetry  # noqa: E402
 
 DAG_CLI = SCRIPT_DIR / "dag.py"
 GOOD_META = {
@@ -1593,6 +1595,440 @@ class TestWorkDagV2(unittest.TestCase):
         code, msg = dag.do_deliver(dag.Plan(p_path), "step-b", str(self.art_b), "built", token=token, session="gone")
         self.assertEqual(code, 0, msg)
         self.assertEqual(node_events(p_path, "step-b", "deliver")[0]["session"]["usage_source"], "unknown")
+
+    # --- guards hold at the moment of delivery, not only before verification ---
+
+    def test_handoff_and_seal_are_rechecked_when_the_delivery_is_recorded(self) -> None:
+        plan_dir = self.base / "late-change"
+        p_path = plan_dir / "plan.yaml"
+        out = plan_dir / "out.txt"
+        node = {**task("Make"), "implements": ["REQ-A"]}
+        write_yaml(p_path, {"title": "Late", "owner": "carlos", "nodes": {"make": dict(node)}})
+        (plan_dir / "spec.md").write_text("- REQ-A: it works\n", encoding="utf-8")
+        out.write_text("x", encoding="utf-8")
+        self.assertEqual(cli(p_path, "seal").returncode, 0)
+
+        # The verify command empties the handoff while it runs: the delivery is refused.
+        token, attempt = claim(p_path, "make")
+        handoff = dag.handoff_default(plan_dir, "make", attempt)
+        node["verify"] = f": > {shlex.quote(str(handoff))}"
+        write_yaml(p_path, {"title": "Late", "owner": "carlos", "nodes": {"make": dict(node)}})
+        code, msg = dag.do_deliver(dag.Plan(p_path), "make", str(out), "built", token=token)
+        self.assertEqual(code, 1)
+        self.assertIn("it changed while make was being verified", msg)
+        self.assertEqual(node_events(p_path, "make", "deliver"), [])
+
+        # The verify command edits a sealed document while it runs: the delivery is refused.
+        write_handoff(p_path, "make", attempt)
+        node["verify"] = "echo '- REQ-B: more' >> spec.md"
+        write_yaml(p_path, {"title": "Late", "owner": "carlos", "nodes": {"make": dict(node)}})
+        code, msg = dag.do_deliver(dag.Plan(p_path), "make", str(out), "built", token=token)
+        self.assertEqual(code, 1)
+        self.assertIn("no longer matches what carlos sealed", msg)
+        self.assertEqual(node_events(p_path, "make", "deliver"), [])
+
+    def test_a_review_goes_stale_when_a_sealed_document_changes_under_it(self) -> None:
+        p_path = self.gate_plan()
+        (p_path.parent / "release.md").write_text("# Release\nAll of it.\n", encoding="utf-8")
+        build(p_path, "step-a", self.art_a, "alpha")
+        build(p_path, "step-b", self.art_b, "beta")
+        self.assertEqual(cli(p_path, "seal").returncode, 0)
+        self.assertIn("release.md", dag.Plan(p_path).review_manifest("block-gate")["documents"])
+
+        def edit() -> None:
+            (p_path.parent / "release.md").write_text("# Release\nHalf of it.\n", encoding="utf-8")
+
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass", during=edit))
+        self.assertEqual(code, 1)
+        self.assertIn("is stale", msg)
+        self.assertEqual(node_events(p_path, "block-gate", "deliver"), [])
+
+    # --- the current view follows every kind of event --------------------------
+
+    def test_current_view_follows_claims_findings_and_verdicts(self) -> None:
+        p_path = self.gate_plan()
+        view = p_path.parent / "current.md"
+
+        def text() -> str:
+            dag.do_status(dag.Plan(p_path))
+            return view.read_text(encoding="utf-8")
+
+        self.assertIn("- **Step A** (`step-a`)", text().split("## Ready to start")[1])
+        _, attempt = claim(p_path, "step-a", "worker-1")
+        self.assertIn(f"attempt `{attempt}` by worker-1", text().split("## In progress")[1])
+        dag.do_release(dag.Plan(p_path), "step-a", "retry", attempt=attempt)
+        build(p_path, "step-a", self.art_a, "alpha", model="m-1")
+        build(p_path, "step-b", self.art_b, "beta")
+        delivered = text()
+        self.assertIn("## Delivered", delivered)
+        self.assertIn("Handoff: ", delivered)
+        self.assertIn("a gate: run `review-gate`", delivered)
+        dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("findings", (finding("F1", "step-b", "b is wrong"),)))
+        self.assertIn("b is wrong", text().split("## Open review findings")[1])
+        dag.do_pushback(dag.Plan(p_path), "step-b", "block-gate", "F1")
+        build(p_path, "step-b", self.art_b, "beta fixed")
+        dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))
+        self.assertNotIn("## Open review findings", text())
+        build(p_path, "sink-out", p_path.parent / "out.txt", "v1")
+        waiting = text().split("## Needs carlos")[1].split("## In progress")[0]
+        self.assertIn("Accept or send back **", waiting)
+        self.assertIn("accept sink-out --attempt", waiting)
+        shown = dag.attempt_of(dag.Plan(p_path).latest_delivery("sink-out"))
+        dag.do_accept(dag.Plan(p_path), "sink-out", shown)
+        self.assertIn("Nothing needs carlos right now.", text())
+
+
+class TestMeasurement(unittest.TestCase):
+    """telemetry.py, evals.py and the subscription launchers. Nothing here reaches a network or
+    launches a model: transports and CLIs are replaced."""
+
+    def setUp(self) -> None:
+        dag.clear_plan_cache()
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.base = Path(self.tmp.name)
+        self.plan_dir = self.base / "measured"
+        self.p_path = self.plan_dir / "plan.yaml"
+        gate = {"title": "Secret client gate", "kind": "gate", "done_when": "ok", "after": ["build"]}
+        write_yaml(self.p_path, {"title": "Secret client plan", "owner": "carlos", "nodes": {
+            "build": {"title": "Secret client title", "kind": "task", "done_when": "secret criterion",
+                      "verify": "test -s out.txt", "after": []},
+            "gate": gate,
+            "ship": {"title": "Ship", "kind": "task", "done_when": "shipped", "after": ["gate"]},
+        }})
+        (self.plan_dir / "out.txt").write_text("x", encoding="utf-8")
+        # Set directly, not through mock: the tests call mock.patch.stopall between phases.
+        self._prev_host = os.environ.get("LANGFUSE_BASE_URL")
+        os.environ["LANGFUSE_BASE_URL"] = "https://lf.test"
+
+    def tearDown(self) -> None:
+        mock.patch.stopall()
+        if self._prev_host is None:
+            os.environ.pop("LANGFUSE_BASE_URL", None)
+        else:
+            os.environ["LANGFUSE_BASE_URL"] = self._prev_host
+        dag.clear_plan_cache()
+        self.tmp.cleanup()
+
+    def log(self, *events: dict) -> None:
+        with open(self.plan_dir / "runs.jsonl", "a", encoding="utf-8") as handle:
+            for i, event in enumerate(events):
+                handle.write(json.dumps({"at": f"2026-01-01T00:00:{i:02d}+00:00", **event}) + "\n")
+        dag.clear_plan_cache()
+
+    def scripted_run(self) -> None:
+        session = {"usage_source": "transcript", "harness": "claude-code", "model": "m-worker",
+                   "input_tokens": 5, "output_tokens": 7, "cost_usd": 0.5, "cost_basis": "sdk-list-price"}
+        self.log(
+            {"event": "claim", "node": "build", "attempt": "a1", "agent": "w"},
+            {"event": "deliver", "node": "build", "attempt": "a1", "link": "out.txt", "verify_ok": True,
+             "verify_ms": 10, "handoff": "handoffs/build.a1.md", "session": session, "cost_usd": 99.0},
+            # A first review is replaced; its late verdict arrives after the second one passed.
+            {"event": "claim", "node": "gate", "attempt": "r1", "agent": "rev", "review": "rev-1"},
+            {"event": "release", "node": "gate", "attempt": "r1", "via": "attempt"},
+            {"event": "claim", "node": "gate", "attempt": "r2", "agent": "rev", "review": "rev-2"},
+            {"event": "review", "node": "gate", "attempt": "r2", "review": "rev-2", "outcome": "pass",
+             "findings": [], "model": "m-review", "harness": "codex", "cost_usd": None,
+             "usage": {"input_tokens": 3, "output_tokens": 4}},
+            {"event": "deliver", "node": "gate", "attempt": "r2", "review": "rev-2", "link": "r.json", "verify_ok": True},
+            {"event": "review", "node": "gate", "attempt": "r1", "review": "rev-1", "outcome": "stale", "findings": []},
+            {"event": "claim", "node": "ship", "attempt": "s1", "agent": "w"},
+            {"event": "deliver", "node": "ship", "attempt": "s1", "link": "out.txt", "verify_ok": True, "cost_usd": 2.0},
+            # The outcome's claim reopens "build"; the cascade through the gate names no attempt.
+            {"event": "pushback", "node": "build", "by": "ship", "reason": "secret reason", "delivery_attempt": "a1"},
+            {"event": "pushback", "node": "gate", "by": "ship", "cascade_from": "build", "reason": "cascade"},
+        )
+
+    def projected(self) -> dict:
+        return telemetry.project(dag.Plan(self.p_path))
+
+    def test_projection_attributes_each_judgment_to_the_attempt_it_names(self) -> None:
+        self.scripted_run()
+        got = self.projected()
+        by_attempt = {(t["node"], t["attempt"]): t for t in got["traces"].values()}
+        self.assertEqual(
+            {k: v["outcome"] for k, v in by_attempt.items()},
+            {("build", "a1"): "delivered", ("gate", "r2"): "review-pass",
+             ("gate", "r1"): "review-stale", ("ship", "s1"): "delivered"},
+        )
+
+        def scores(node: str, attempt: str) -> dict:
+            tid = telemetry.trace_id("measured", node, attempt)
+            return {s["name"]: s["value"] for s in got["scores"] if s["traceId"] == tid}
+
+        # The late, stale review is a judgment of its own attempt, not of the one that passed.
+        self.assertEqual(scores("gate", "r1"), {"dag_review_verdict": "stale", "dag_review_findings": 0})
+        self.assertEqual(scores("gate", "r2")["dag_review_verdict"], "pass")
+        # Both reopenings are attributed: the named one, and the cascade that names no attempt.
+        self.assertEqual(scores("build", "a1"), {"dag_verify": 1, "dag_handoff": 1, "dag_reopened": 1})
+        self.assertEqual(scores("gate", "r2")["dag_reopened"], 1)
+        self.assertEqual(scores("ship", "s1"), {"dag_handoff": 0})
+
+    def test_projection_prefers_measured_cost_and_sends_no_plan_text(self) -> None:
+        self.scripted_run()
+        got = self.projected()
+
+        def generation(node: str, attempt: str) -> dict:
+            spans = got["traces"][telemetry.trace_id("measured", node, attempt)]["spans"]
+            span = next(s for s in spans if s["name"] in {"worker-session", "review-session"})
+            return {a["key"]: next(iter(a["value"].values())) for a in span["attributes"]}
+
+        build_gen = generation("build", "a1")
+        # The session stated $0.50; the dispatcher typed $99. The measurement is what is sent.
+        self.assertEqual(json.loads(build_gen["langfuse.observation.cost_details"]), {"total": 0.5})
+        self.assertEqual(build_gen["langfuse.observation.metadata.costBasis"], "sdk-list-price")
+        self.assertEqual(json.loads(build_gen["langfuse.observation.usage_details"]), {"input": 5, "output": 7, "total": 12})
+        # A typed figure with nothing measured behind it is sent, and labelled as typed.
+        root = got["traces"][telemetry.trace_id("measured", "ship", "s1")]["spans"][0]
+        meta = {a["key"]: next(iter(a["value"].values())) for a in root["attributes"]}
+        self.assertEqual(meta["langfuse.observation.metadata.costBasis"], "dispatcher-reported")
+        # A subscription review states no cost: none is sent, and it is unknown, not zero.
+        review_gen = generation("gate", "r2")
+        self.assertNotIn("langfuse.observation.cost_details", review_gen)
+        self.assertEqual(review_gen["langfuse.observation.metadata.costStatus"], "unknown")
+        blob = json.dumps(got)
+        for private in ("Secret client", "secret criterion", "secret reason"):
+            self.assertNotIn(private, blob)
+
+    def exporting(self, send=None):
+        sent: list[str] = []
+
+        def fake_trace(creds, spans):
+            sent.append(spans[0]["traceId"])
+            return send(spans) if send else (True, False, "200")
+
+        patches = [
+            mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")),
+            mock.patch.object(telemetry, "_send_trace", side_effect=fake_trace),
+            mock.patch.object(telemetry, "send_scores", return_value=(True, "202")),
+        ]
+        for p in patches:
+            p.start()
+        return sent
+
+    def test_export_sends_each_trace_once_and_holds_what_it_cannot_confirm(self) -> None:
+        self.scripted_run()
+        sent = self.exporting()
+        first = telemetry.export(self.p_path)
+        self.assertEqual((first["sent_traces"], first["errors"]), (4, []))
+        again = telemetry.export(self.p_path)
+        self.assertEqual((again["traces_new"], again["sent_traces"], len(sent)), (0, 0, 4))
+        mock.patch.stopall()
+
+        # A send that timed out may have arrived: it is held, reported, and not sent again.
+        self.log({"event": "claim", "node": "build", "attempt": "a2", "agent": "w"},
+                 {"event": "deliver", "node": "build", "attempt": "a2", "link": "out.txt", "verify_ok": True})
+        sent = self.exporting(lambda spans: (False, False, "None: TimeoutError"))
+        held = telemetry.export(self.p_path)
+        self.assertEqual((held["sent_traces"], held["unconfirmed"]), (0, ["build.a2"]))
+        retry = telemetry.export(self.p_path)
+        self.assertEqual((retry["traces_new"], retry["unconfirmed"], len(sent)), (0, ["build.a2"], 1))
+        self.assertTrue(retry["errors"])
+        mock.patch.stopall()
+        sent = self.exporting()
+        self.assertEqual(telemetry.export(self.p_path, resend_unconfirmed=True)["sent_traces"], 1)
+        mock.patch.stopall()
+
+        # A send that was certainly refused is tried again by the next export.
+        self.log({"event": "claim", "node": "build", "attempt": "a3", "agent": "w"},
+                 {"event": "deliver", "node": "build", "attempt": "a3", "link": "out.txt", "verify_ok": True})
+        self.exporting(lambda spans: (False, True, "500: down"))
+        self.assertEqual(telemetry.export(self.p_path)["unconfirmed"], [])
+        mock.patch.stopall()
+        self.exporting()
+        self.assertEqual(telemetry.export(self.p_path)["sent_traces"], 1)
+        mock.patch.stopall()
+
+        # The ledger is per Langfuse instance: another host has received nothing yet.
+        with mock.patch.dict(os.environ, {"LANGFUSE_BASE_URL": "https://other.test"}):
+            self.assertEqual(telemetry.export(self.p_path, dry_run=True)["traces_new"], 6)
+        self.assertTrue(telemetry._not_delivered(None, "URLError: [Errno -5] No address associated with hostname"))
+        self.assertFalse(telemetry._not_delivered(None, "TimeoutError: timed out"))
+
+    def test_readback_fails_on_unexported_attempts_and_on_wrong_values(self) -> None:
+        self.scripted_run()
+        with mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")), \
+                mock.patch.object(telemetry, "READ_PAUSE_S", 0):
+            # Nothing was ever exported: that is a failure to report, not a clean result.
+            empty = telemetry.readback(self.p_path)
+            self.assertEqual(len(empty["unexported"]), 4)
+            self.assertEqual(empty["traces"], [])
+
+            self.exporting()
+            telemetry.export(self.p_path)
+            mock.patch.stopall()
+            got = telemetry.project(dag.Plan(self.p_path))
+
+            def answer(wrong: bool):
+                def fake(creds, method, path, body=None, headers=None):
+                    tid = re.search(r"traceId=([0-9a-f]+)", path).group(1)
+                    if "/observations" in path:
+                        rows = [{"id": s["spanId"], "type": "SPAN"} for s in got["traces"][tid]["spans"]]
+                        return 200, {"data": rows}
+                    rows = [
+                        {"name": s["name"], "dataType": s["dataType"],
+                         **({"stringValue": s["value"]} if s["dataType"] == "CATEGORICAL" else {"value": s["value"]})}
+                        for s in got["scores"] if s["traceId"] == tid
+                    ]
+                    if wrong:
+                        rows = [{**r, "value": 0} if r["name"] == "dag_verify" else r for r in rows]
+                    return 200, {"data": rows}
+                return fake
+
+            with mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")), \
+                    mock.patch.object(telemetry, "request", side_effect=answer(False)):
+                clean = telemetry.readback(self.p_path)
+            self.assertEqual((clean["unexported"], clean["missing"], len(clean["traces"])), ([], [], 4))
+            # The right number of scores with a different value is a mismatch.
+            with mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")), \
+                    mock.patch.object(telemetry, "request", side_effect=answer(True)):
+                self.assertEqual(telemetry.readback(self.p_path)["missing"], ["build.a1"])
+
+    def test_eval_scoring_matches_one_finding_to_one_defect(self) -> None:
+        case = {"id": "c", "expect": {"verdict": "findings", "findings": [
+            {"id": "send-back", "any_of": ["send[- ]?back", "reject"]},
+            {"id": "dashboard", "any_of": ["dashboard"]},
+        ]}}
+
+        def verdict(*summaries: str) -> dict:
+            items = [{"id": f"F{i}", "summary": s, "evidence": "e", "criterion": "c"} for i, s in enumerate(summaries, 1)]
+            return {"verdict": "findings" if items else "pass", "findings": items, "not_established": []}
+
+        both = evals.score_verdict(case, verdict("no send-back path", "the dashboard is stale", "something else"), None)
+        self.assertEqual((both["eval_verdict_correct"], both["eval_findings_recalled"], both["eval_unexpected"]), (1, 1.0, 1))
+        # One finding that mentions both is counted for one defect only.
+        one = evals.score_verdict(case, verdict("the dashboard shows a rejected command"), None)
+        self.assertEqual((one["eval_findings_recalled"], one["eval_unexpected"]), (0.5, 0))
+        self.assertEqual(one["detail"]["recalled"], {"send-back": "F1", "dashboard": None})
+        missed = evals.score_verdict(case, verdict(), None)
+        self.assertEqual((missed["eval_completed"], missed["eval_verdict_correct"], missed["eval_findings_recalled"]), (1, 0, 0.0))
+        failed = evals.score_verdict(case, None, "timed out")
+        self.assertEqual((failed["eval_completed"], failed["eval_verdict_correct"], failed["eval_unexpected"]), (0, 0, None))
+
+    def test_eval_replays_the_original_prompt_against_a_checked_fixture(self) -> None:
+        fixture = self.base / "fixture"
+        fixture.mkdir()
+        (fixture / "f.txt").write_text("frozen", encoding="utf-8")
+        receipt = self.base / "receipt.json"
+        receipt.write_text(json.dumps({
+            "review": "review-old-1", "prompt": "# Gate review `review-old-1`\nRead /live/work/f.txt",
+            "inputs": {"work": [{"node": "build"}]},
+        }), encoding="utf-8")
+        cases = self.base / "cases.yaml"
+        digest = dag.fingerprint(str(fixture), self.base)["sha256"]
+        write_yaml(cases, {"dataset": "d", "cases": [{
+            "id": "c1", "receipt": "receipt.json", "cwd": "fixture", "add_dirs": ["fixture"],
+            "rewrite": [{"from": "/live/work", "to": "fixture", "to_path": True}],
+            "fixtures": [{"path": "fixture", "sha256_prefix": digest[:12]}],
+            "expect": {"verdict": "pass", "findings": []},
+        }]})
+        doc = evals.load_cases(cases)
+        case = doc["cases"][0]
+        prompt, _, reviewable = evals.case_prompt(case, "eval-c1-x")
+        self.assertEqual(prompt, f"# Gate review `eval-c1-x`\nRead {fixture}/f.txt")
+        self.assertEqual(reviewable, ["build"])
+        self.assertEqual(evals.fixture_problems(case), [])
+
+        # A run is scored from the launcher's result and kept on disk; nothing is launched here.
+        out = self.base / "results" / "run-a"
+        out.mkdir(parents=True)
+        def reply(**kwargs):
+            return run_result(verdict_text(kwargs["prompt"], "pass"), total_cost_usd=1.5)
+
+        config = {"harness": "claude-code", "model": "m", "effort": "high", "max_turns": 1, "max_budget_usd": 1.0, "timeout_s": 1.0}
+        with mock.patch.object(council, "launch_review", side_effect=reply) as launch:
+            result = evals.run_case(case, config, out)
+        self.assertEqual(launch.call_args.kwargs["harness"], "claude-code")
+        self.assertEqual(launch.call_args.kwargs["cwd"], str(fixture))
+        self.assertEqual((result["scores"]["eval_verdict_correct"], result["measures"]["cost_usd"]), (1, 1.5))
+        evals.summarize("run-a", doc, config, [result], out)
+        table = evals.compare(self.base / "results")
+        self.assertIn("| run-a | claude-code | m | high | 1/1 | 1/1 | n/a | 0 | $1.50 |", table)
+
+        # Changed bytes are not the case any more: it is skipped, not replayed.
+        (fixture / "f.txt").write_text("edited", encoding="utf-8")
+        with mock.patch.object(council, "launch_review") as launch:
+            skipped = evals.run_case(case, config, out)
+        launch.assert_not_called()
+        self.assertIn("expected", skipped["skipped"])
+
+    def test_subscription_launchers_confine_the_reviewer_and_read_its_result(self) -> None:
+        calls: list[dict] = []
+
+        def cli_returning(stdout: str, code: int = 0, timed_out: bool = False):
+            def fake(argv, *, stdin, cwd, timeout_s, env):
+                calls.append({"argv": argv, "stdin": stdin, "env": env})
+                for i, arg in enumerate(argv):
+                    if arg == "-o":
+                        Path(argv[i + 1]).write_text("the verdict", encoding="utf-8")
+                return {"stdout": stdout, "stderr": "boom", "code": code, "wall_ms": 9, "timed_out": timed_out}
+            return fake
+
+        common = dict(prompt="P", system_prompt="S", model="claude-fable-5-2", effort="max",
+                      max_turns=5, max_budget_usd=2.0, timeout_s=3.0, cwd=str(self.base), add_dirs=[str(self.base)])
+        result = json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "the verdict",
+                             "session_id": "s-1", "num_turns": 4, "total_cost_usd": 1.25,
+                             "usage": {"input_tokens": 1, "output_tokens": 2}})
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "k", "OPENAI_API_KEY": "k"}), \
+                mock.patch.object(council, "_run_cli", side_effect=cli_returning(result)):
+            run = council.launch_review(harness="claude-code", **common)
+        argv = calls[-1]["argv"]
+        # Read-only tools, none of the dispatcher's setup, and the signed-in plan, not an API key.
+        for flag in ("--safe-mode", "--restricted", "--strict-mcp-config"):
+            self.assertIn(flag, argv)
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertEqual(argv[argv.index("--add-dir") + 1], str(self.base))
+        self.assertEqual(calls[-1]["stdin"], "P")
+        self.assertNotIn("ANTHROPIC_API_KEY", calls[-1]["env"])
+        self.assertIsNone(council.terminal_failure(run))
+        self.assertEqual((run["text"], run["harness"], run["meta"]["total_cost_usd"]), ("the verdict", "claude-code", 1.25))
+        self.assertEqual(run["meta"]["cost_basis"], "list-price-estimate-on-subscription")
+
+        with mock.patch.object(council, "_run_cli", side_effect=cli_returning("not json", code=1)):
+            self.assertIn("without a JSON result", council.terminal_failure(council.launch_review(harness="claude-code", **common)))
+        with mock.patch.object(council, "_run_cli", side_effect=cli_returning("", timed_out=True)):
+            self.assertEqual(council.terminal_failure(council.launch_review(harness="claude-code", **common)), "the reviewer timed out")
+
+        events = "\n".join(json.dumps(e) for e in [
+            {"type": "thread.started", "thread_id": "t-1"},
+            {"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 60, "output_tokens": 8}},
+        ])
+        with mock.patch.object(council, "_run_cli", side_effect=cli_returning(events)):
+            run = council.launch_review(harness="codex", **common)
+        argv = calls[-1]["argv"]
+        self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
+        # A Claude model id means "Codex's own model"; `max` is Codex's highest level.
+        self.assertNotIn("-m", argv)
+        self.assertIn('model_reasoning_effort="xhigh"', argv)
+        self.assertEqual(calls[-1]["stdin"], "S\n\nP")
+        self.assertIsNone(council.terminal_failure(run))
+        self.assertEqual((run["text"], run["meta"]["session_id"], run["meta"]["total_cost_usd"]), ("the verdict", "t-1", None))
+        self.assertEqual((run["meta"]["usage"]["input_tokens"], run["meta"]["usage"]["cache_read_input_tokens"]), (40, 60))
+        with mock.patch.object(council, "_run_cli", side_effect=cli_returning(events)):
+            council.launch_review(harness="codex", **{**common, "model": "codex-default"})
+        self.assertNotIn("-m", calls[-1]["argv"])
+        with mock.patch.object(council, "_run_cli", side_effect=cli_returning('{"type": "error", "message": "no"}', code=1)):
+            self.assertIn("codex exited 1", council.terminal_failure(council.launch_review(harness="codex", **common)))
+
+    def test_review_gate_passes_the_harness_through_and_refuses_an_unknown_one(self) -> None:
+        write_handoff(self.p_path, "build", "a1")
+        self.log({"event": "claim", "node": "build", "attempt": "a1", "agent": "w", "token_sha256": "x"},
+                 {"event": "deliver", "node": "build", "attempt": "a1", "link": "out.txt", "verify_ok": True,
+                  "handoff": "handoffs/build.a1.md"})
+        data = yaml.safe_load(self.p_path.read_text(encoding="utf-8"))
+        data["nodes"]["build"]["files"] = ["out.txt"]
+        write_yaml(self.p_path, data)
+        dag.clear_plan_cache()
+        code, msg = dag.do_review_gate(dag.Plan(self.p_path), "gate", harness="carrier-pigeon", launcher=FakeReviewer("pass"))
+        self.assertEqual(code, 1)
+        self.assertIn("--harness must be one of claude-code, codex, agent-sdk", msg)
+        reviewer = FakeReviewer("pass")
+        code, msg = dag.do_review_gate(dag.Plan(self.p_path), "gate", harness="codex", launcher=reviewer)
+        self.assertEqual(code, 0, msg)
+        self.assertEqual(reviewer.calls[0]["harness"], "codex")
+        (event,) = [e for e in dag.Plan(self.p_path).history("gate") if e.get("event") == "review"]
+        self.assertEqual((event["harness"], event["model"], event["cost_basis"]), ("codex", "codex-default", "sdk-list-price"))
+        self.assertEqual(dag.REVIEW_DEFAULTS["harness"], "claude-code")
+        self.assertGreaterEqual(dag.REVIEW_DEFAULTS["max_budget_usd"], 8.0)
 
 
 if __name__ == "__main__":
