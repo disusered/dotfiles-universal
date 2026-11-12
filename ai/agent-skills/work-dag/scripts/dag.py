@@ -18,11 +18,17 @@ Usage: dag.py <plan.yaml> <verb> [id] [options]
   check                          validate the graph (exit 1 on a hard failure)
   ready                          the dispatch list
   show                           every node with its state, and the critical path to each sink
+  status                         the current view in plain language, owner's actions first; also
+                                 written to current.md beside the plan on every event
   brief <id>                     a self-contained brief (with 1-hop contracts slice) for builders
   claim <id> --agent A           an agent takes a ready node and gets a one-time attempt token
                                  (gates are refused: only review-gate claims and completes them)
-  deliver <id> --link L --token T [--note N] [--agent A] [--model M] [--tokens T] [--cost C]
-                                 the live claim hands in the deliverable; records receipt telemetry
+  deliver <id> --link L --token T [--handoff H] [--session S] [--harness H] [--effort E]
+          [--note N] [--agent A] [--model M] [--tokens T] [--cost C]
+                                 the live claim hands in the deliverable. A task or question
+                                 needs the worker's handoff file (default
+                                 handoffs/<id>.<attempt>.md). --session names the worker's
+                                 transcript, receipt or id, and usage is measured from it
   review-gate <id> [--model M] [--effort E] [--max-turns N] [--max-budget-usd U] [--timeout S]
                                  derive a gate's inputs, launch the read-only reviewer, keep its
                                  receipt, and complete the gate only on a valid, fresh pass
@@ -36,8 +42,16 @@ Usage: dag.py <plan.yaml> <verb> [id] [options]
                                  give a node back undelivered; ends that attempt's claim
   review                         delivered sinks waiting for the owner's verdict, with their
                                  links, delivery attempts and the two commands below
-  accept <id> [--attempt A]      the owner accepts a delivered sink (people only; not on MCP);
-                                 with --attempt, only if that delivery is still the current one
+  seal [--note WORDS]            the owner confirms what the plan promises (people only; not on
+                                 MCP): its release documents, outcomes with their criteria, and
+                                 requirements. Afterwards the task plan may change, but a plan
+                                 that no longer matches its seal stops dispatching. A plan with
+                                 `seal: required` cannot start until it is sealed
+  accept <id> [--attempt A] [--note WORDS] [--agent WHO]
+                                 the owner accepts a delivered sink (people only; not on MCP);
+                                 with --attempt, only if that delivery is still the current one.
+                                 --note keeps the owner's words; --agent names who ran the
+                                 command when the owner delegated it
   send-back <id> --attempt A --reason R [--link EVIDENCE]
                                  the owner sends back the delivery that was shown (people only;
                                  not on MCP): reopens the sink, never a newer result
@@ -151,9 +165,73 @@ ENGINE_FILES = {
     "progress.html",
     "portal-artifact.json",
     ".receipts",
+    "handoffs",
+    "current.md",
+    ".telemetry",
 }
 SKIPPED_DIRS = {".git", "node_modules", "__pycache__", ".venv"}
 MAX_TREE_FILES = 5000
+
+# --- handoffs ----------------------------------------------------------------
+#
+# A worker's result lives in a file in the plan folder, not in a chat reply: a reply is lost with
+# its session, and the next agent cannot build on it. `deliver` therefore requires a handoff for
+# work an agent does. Gates hand in their review receipt; the owner's own `input` and `decision`
+# nodes need none.
+
+SEAL_DOCS = ("release.md", "spec.md", "contracts.yaml", "pairs.csv")
+HANDOFF_KINDS = {"task", "question"}
+HANDOFF_SECTIONS = ("Result", "Evidence", "Decisions", "Open", "Next")
+HANDOFF_TEMPLATE = """\
+## Result
+What now exists, in one or two sentences, and where it is.
+
+## Evidence
+What you ran or observed that shows it works, with the output that matters. Say what you did not check.
+
+## Decisions
+Choices you made that the plan did not dictate, each with its reason. Write "None." if there were none.
+
+## Open
+Defects, risks and doubts you are leaving behind, including any sign that the agreed requirement is wrong. Write "None." if there are none.
+
+## Next
+What the next agent or the owner should do with this.
+"""
+
+
+def handoff_default(root: Path, key: str, attempt: str) -> Path:
+    return root / "handoffs" / f"{key}.{attempt}.md"
+
+
+def handoff_problem(path: Path) -> str | None:
+    """Why `path` is not a usable handoff; None when it is one."""
+    if not path.is_file() or path.stat().st_size == 0:
+        return f"the handoff {path} does not exist or is empty"
+    sections: dict[str, str] = {}
+    current: str | None = None
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        heading = re.match(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if heading:
+            name = heading.group(1).strip().lower()
+            current = next((s for s in HANDOFF_SECTIONS if name.startswith(s.lower())), None)
+            if current:
+                sections.setdefault(current, "")
+        elif current:
+            sections[current] += line.strip()
+    missing = [s for s in HANDOFF_SECTIONS if s not in sections]
+    if missing:
+        return f"the handoff {path} has no section: {', '.join(missing)}"
+    empty = [s for s in HANDOFF_SECTIONS if not sections[s]]
+    if empty:
+        return f"the handoff {path} has nothing under: {', '.join(empty)} (write \"None.\" if so)"
+    template = {
+        line.strip() for line in HANDOFF_TEMPLATE.splitlines() if line.strip() and not line.startswith("#")
+    }
+    copied = [s for s in HANDOFF_SECTIONS if sections[s] in template]
+    if copied:
+        return f"the handoff {path} still holds the template text under: {', '.join(copied)}"
+    return None
 
 
 def token_digest(token: str) -> str:
@@ -266,15 +344,19 @@ def work_digests(manifest: dict[str, Any]) -> tuple[dict[str, str], str]:
             out["path"] = fp.get("path") or fp.get("ref")
         return out
 
-    per = {
-        n["node"]: canonical_digest(
-            {
-                "link": content(n["link"], with_path=False),
-                "files": [content(f, with_path=True) for f in n["declared_files"]],
-            }
-        )
-        for n in manifest["work"]
-    }
+    def identity(n: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "link": content(n["link"], with_path=False),
+            "files": [content(f, with_path=True) for f in n["declared_files"]],
+        }
+        # Present only for deliveries that carry a handoff, so the identity of work delivered
+        # before handoffs existed is unchanged. A handoff is where a rebuttal's evidence goes, so
+        # a changed handoff is changed work.
+        if n.get("handoff"):
+            out["handoff"] = content(n["handoff"], with_path=False)
+        return out
+
+    per = {n["node"]: canonical_digest(identity(n)) for n in manifest["work"]}
     return per, canonical_digest(per)
 
 
@@ -553,6 +635,10 @@ class Plan:
             "tokens": ref.get("tokens") if ref else None,
             "costUsd": ref.get("cost_usd") if ref else None,
             "deliveredAt": latest.get("at") if latest else None,
+            "handoff": latest.get("handoff") if latest else None,
+            "harness": ref.get("harness") if ref else None,
+            "effort": ref.get("effort") if ref else None,
+            "session": ref.get("session") if ref else None,
         }
 
     def pushbacks_since_delivery(self, key: str) -> list[dict]:
@@ -655,23 +741,24 @@ class Plan:
                     {"node": key, "kind": kind, "title": node.get("title"), "delivery": identity, "link": link}
                 )
                 continue
-            work.append(
-                {
-                    "node": key,
-                    "kind": kind,
-                    "title": node.get("title"),
-                    "done_when": node.get("done_when"),
-                    "brief": node.get("brief"),
-                    "verify": node.get("verify"),
-                    "implements": list(node.get("implements") or []),
-                    "contracts": list(node.get("contracts") or []),
-                    "delivery": identity,
-                    "link": link,
-                    "declared_files": [
-                        fingerprint(str(f), self.root, alt) for f in node.get("files") or []
-                    ],
-                }
-            )
+            entry: dict[str, Any] = {
+                "node": key,
+                "kind": kind,
+                "title": node.get("title"),
+                "done_when": node.get("done_when"),
+                "brief": node.get("brief"),
+                "verify": node.get("verify"),
+                "implements": list(node.get("implements") or []),
+                "contracts": list(node.get("contracts") or []),
+                "delivery": identity,
+                "link": link,
+                "declared_files": [
+                    fingerprint(str(f), self.root, alt) for f in node.get("files") or []
+                ],
+            }
+            if delivery and delivery.get("handoff"):
+                entry["handoff"] = fingerprint(str(delivery["handoff"]), self.root, alt)
+            work.append(entry)
             remote(key)
         remote(gate)
         gnode = self.nodes[gate]
@@ -706,18 +793,52 @@ class Plan:
         open_: dict[str, dict] = {}
         resolved: list[dict] = []
 
-        def raised(item: dict, ref: str, event: dict) -> dict:
+        def raised(item: dict, ref: str, event: dict, source: str) -> dict:
             reviewed = event.get("work") or {}
             node = item.get("node")
             work_at = reviewed.get(node) if node else event.get("block_work")
-            return {**item, "ref": ref, "work_at_finding": work_at, "reviewed": reviewed}
+            return {
+                **item,
+                "ref": ref,
+                "work_at_finding": work_at,
+                "reviewed": reviewed,
+                "source": source,
+            }
 
         for event in self.history(gate):
             kind = event.get("event")
             if kind == "review" and event.get("outcome") == "findings":
+                # A review is shown every open finding and told to raise again what is still
+                # present, and it runs only once their work has changed. A reviewer's finding it
+                # does not raise again is therefore one it found repaired or wrong. The owner's
+                # own findings, and ones raised by a downstream pushback, wait for a pass.
+                for ref in [r for r, f in open_.items() if f.get("source") == "review"]:
+                    resolved.append(
+                        {
+                            **open_.pop(ref),
+                            "resolution": "not raised again",
+                            "reason": "a later review inspected the changed work and did not "
+                            "raise this again",
+                            "evidence": event.get("receipt"),
+                            "by": event.get("review"),
+                        }
+                    )
                 for item in event.get("findings") or []:
                     ref = f"{event.get('review')}#{item.get('id')}"
-                    open_[ref] = raised(item, ref, event)
+                    open_[ref] = raised(item, ref, event, "review")
+            elif kind == "pushback" and event.get("cascade_from") and event.get("reopened"):
+                # Work this gate had passed was reopened from downstream. The gate's next review
+                # must know why, and must not run on the same bytes it already passed.
+                ref = f"{event['reopened']}#UP"
+                target = event["cascade_from"]
+                item = {
+                    "id": "UP",
+                    "node": target if target in (event.get("work") or {}) else None,
+                    "criterion": f"{event.get('by')} could not build on {target}",
+                    "evidence": "the pushback recorded in runs.jsonl",
+                    "summary": str(event.get("origin_reason") or event.get("reason") or ""),
+                }
+                open_[ref] = raised(item, ref, event, "downstream")
             elif kind == "pushback" and event.get("via") == "send-back" and event.get("send_back"):
                 # The owner sent this gate's outcome back: a finding on the block as it was shown.
                 ref = f"{event['send_back']}#PO"
@@ -729,7 +850,7 @@ class Plan:
                     "evidence": str(event.get("evidence") or "the owner's statement"),
                     "summary": str(event.get("reason") or ""),
                 }
-                open_[ref] = raised(item, ref, event)
+                open_[ref] = raised(item, ref, event, "owner")
             elif kind == "review" and event.get("outcome") == "pass":
                 open_.clear()
                 resolved.clear()
@@ -744,6 +865,87 @@ class Plan:
                     }
                 )
         return list(open_.values()), resolved
+
+    # --- the owner's seal ---------------------------------------------------
+    #
+    # Planning with the owner and running the plan are different jobs. The task plan may change
+    # while it runs; what the owner agreed to may not. A seal records that agreement: the release
+    # documents, every outcome with its criterion, and every requirement. A run whose plan no
+    # longer matches its seal stops dispatching until the promises are restored or the owner
+    # seals the change.
+
+    def promises(self) -> dict[str, Any]:
+        succ = self.successors()
+        return {
+            "documents": {
+                name: sha256_file(self.root / name)
+                for name in SEAL_DOCS
+                if (self.root / name).is_file()
+            },
+            "outcomes": {
+                key: {
+                    "done_when": " ".join(str(node.get("done_when") or "").split()),
+                    "implements": sorted(node.get("implements") or []),
+                }
+                for key, node in self.nodes.items()
+                if not succ[key]
+            },
+            "requirements": sorted(set(self.spec_requirements()) | set(self.pair_gaps())),
+        }
+
+    def seal(self) -> dict | None:
+        return next((e for e in reversed(self.events) if e.get("event") == "seal"), None)
+
+    def seal_required(self) -> bool:
+        return self.data.get("seal") == "required"
+
+    def seal_problems(self) -> list[str]:
+        """How the plan now differs from what the owner sealed; empty when it matches or was
+        never sealed."""
+        sealed = self.seal()
+        if sealed is None:
+            return []
+        was, now = sealed.get("promises") or {}, self.promises()
+        out: list[str] = []
+        for name, digest in (was.get("documents") or {}).items():
+            current = now["documents"].get(name)
+            if current is None:
+                out.append(f"{name} was sealed and is now missing")
+            elif current != digest:
+                out.append(f"{name} changed after it was sealed")
+        for key, promised in (was.get("outcomes") or {}).items():
+            if key not in self.nodes:
+                out.append(f"outcome {key} was removed")
+            elif key not in now["outcomes"]:
+                out.append(f"{key} is no longer an outcome: work was added after it")
+            else:
+                current = now["outcomes"][key]
+                if current["done_when"] != promised.get("done_when"):
+                    out.append(f"outcome {key}'s done condition changed")
+                dropped = sorted(set(promised.get("implements") or []) - set(current["implements"]))
+                if dropped:
+                    out.append(f"outcome {key} no longer implements {', '.join(dropped)}")
+        gone = sorted(set(was.get("requirements") or []) - set(now["requirements"]))
+        if gone:
+            out.append(f"requirement(s) removed: {', '.join(gone)}")
+        return out
+
+    def dispatch_refusal(self) -> str | None:
+        """Why no work may be started or handed in on this plan now; None when it may."""
+        problems = self.seal_problems()
+        if problems:
+            return (
+                f"the plan no longer matches what {self.owner} sealed ({'; '.join(problems)}). "
+                f"Restore it, or bring the change to {self.owner}, who seals it with `seal`. "
+                "Nothing was changed"
+            )
+        if self.seal_required() and self.seal() is None:
+            return (
+                f"this plan waits for {self.owner}'s seal: the release it promises has not been "
+                f"confirmed. {self.owner} runs `seal` after reading the release document. "
+                "Nothing was changed"
+            )
+        return None
 
     def findings_against(self, key: str) -> list[dict]:
         """Open findings of downstream gates that name this node or cover it as part of a block."""
@@ -971,6 +1173,27 @@ class Plan:
         soft: list[str] = []
         if hard:
             return hard, soft
+        hard += [f"sealed release: {p}" for p in self.seal_problems()]
+        if self.seal() is None:
+            soft.append(
+                f"waiting for {self.owner}'s seal: no work can be claimed until `seal` is run"
+                if self.seal_required()
+                else f"not sealed: {self.owner} never confirmed what this plan promises"
+            )
+        else:
+            sealed = set((self.seal().get("promises") or {}).get("outcomes") or {})
+            extra = sorted(k for k, v in self.successors().items() if not v and k not in sealed)
+            if extra:
+                soft.append(f"outcome(s) added after the seal, not confirmed by {self.owner}: {', '.join(extra)}")
+        for key, node in self.nodes.items():
+            verify = str(node.get("verify") or "").strip()
+            if node.get("kind") == "task" and not self.done(key):
+                if not verify:
+                    soft.append(f"{key}: no verify command, so delivery checks only that the link opens")
+                elif re.fullmatch(r"(test\s+-[sfe]\s+\S+|rg\s+-q\s+.+|grep\s+-q\s+.+)(\s*&&\s*(test\s+-[sfe]\s+\S+|rg\s+-q\s+.+|grep\s+-q\s+.+))*", verify):
+                    soft.append(
+                        f"{key}: verify only checks that a file or a string exists, not that the work behaves"
+                    )
         succ = self.successors()
         reqs = self.spec_requirements()
         gaps = self.pair_gaps()
@@ -1155,8 +1378,135 @@ def write_static_dashboard(path: Path, state: dict | None = None) -> None:
         html = tpl.replace("<script>", f"<script>window.__INITIAL_STATE__ = {payload};\n", 1)
         for name in ("index.html", "progress.html"):
             (path.parent / name).write_text(html, encoding="utf-8")
+        (path.parent / "current.md").write_text(render_current(state, path), encoding="utf-8")
     except Exception:
         pass
+
+
+def render_current(state: dict, path: Path) -> str:
+    """The current view of a run, for a reader who has seen none of it.
+
+    It is derived from the same snapshot as the dashboard on every event, so it cannot drift from
+    the log and no agent has to remember to write it. What needs the owner comes first.
+    """
+    nodes = state.get("nodes") or []
+    owner = state.get("owner") or "the owner"
+    cli = state.get("cli") or "dag.py <plan.yaml>"
+
+    def label(n: dict) -> str:
+        return f"**{n['title']}** (`{n['id']}`)"
+
+    out = [
+        f"# {state.get('title') or path.parent.name}: current view",
+        "",
+        "The engine rewrites this file from `plan.yaml` and `runs.jsonl` on every event. "
+        "Do not edit it: change the plan or record an event instead.",
+        "",
+    ]
+    if state.get("errors"):
+        out += ["## The plan does not load", *[f"- {e}" for e in state["errors"]], ""]
+        return "\n".join(out)
+    total = len(nodes)
+    done = sum(1 for n in nodes if n["state"] == "done")
+    sinks = [n for n in nodes if n["sink"]]
+    out += [
+        f"{done} of {total} nodes are done. "
+        f"{sum(1 for n in sinks if n['state'] == 'done')} of {len(sinks)} outcomes are accepted.",
+        "",
+    ]
+    seal = state.get("seal")
+    if seal:
+        out += [
+            f"{seal.get('by') or owner} sealed this release: {len(seal.get('outcomes') or [])} "
+            f"outcome(s) and {seal.get('requirements') or 0} requirement(s). The task plan may "
+            "change; those promises may not.",
+            "",
+        ]
+    out.append(f"## Needs {owner}")
+    if state.get("seal_problems"):
+        out.append(
+            f"- The plan no longer matches what {owner} sealed, so nothing can be dispatched: "
+            f"{'; '.join(state['seal_problems'])}. Either the plan is restored, or {owner} "
+            f"confirms the change with `{cli} seal`."
+        )
+    elif not seal and state.get("seal_required"):
+        out.append(
+            f"- Read the release document and seal it. No work starts before that: `{cli} seal "
+            '--note "<your words>"`'
+        )
+    turn = [n for n in nodes if n["your_turn"]]
+    for n in turn:
+        if n["state"] == "review":
+            out.append(f"- Accept or send back {label(n)}. What was delivered: {n['link']}")
+            if n.get("handoff"):
+                out.append(f"  - Handoff: {n['handoff']}")
+        else:
+            out.append(f"- Do {label(n)}. Done when: {n['done_when'].strip()}")
+        out += [f"  - {s['label']}: `{s['cmd']}`" for s in n.get("steps") or []]
+    findings = [(n, f) for n in nodes for f in n.get("findings") or []]
+    if not turn and not state.get("seal_problems") and (seal or not state.get("seal_required")):
+        out.append(f"Nothing needs {owner} right now.")
+    out.append("")
+    if findings:
+        out.append("## Open review findings")
+        out += [
+            f"- `{f['ref']}` on {f['node'] or 'the whole block'} (gate `{n['id']}`): {f['summary']}"
+            for n, f in findings
+        ]
+        out += [
+            "",
+            f"The executor repairs these under the existing authorization. One that needs a "
+            f"changed requirement comes to {owner} with evidence.",
+            "",
+        ]
+    working = [n for n in nodes if n["state"] == "claimed"]
+    out.append("## In progress")
+    out += [f"- {label(n)}: attempt `{n.get('attempt')}` by {n.get('agent') or 'unknown'}" for n in working]
+    if not working:
+        out.append("Nothing is claimed.")
+    out.append("")
+    ready = [n for n in nodes if n["state"] == "ready" and not n["your_turn"]]
+    out.append("## Ready to start")
+    out += [
+        f"- {label(n)}" + (" (a gate: run `review-gate`)" if n["kind"] == "gate" else "")
+        for n in ready
+    ]
+    if not ready:
+        out.append("Nothing is ready.")
+    out.append("")
+    blocked = [n for n in nodes if n["state"] == "blocked"]
+    if blocked:
+        out.append("## Waiting on other work")
+        out += [f"- {label(n)} waits on: {', '.join(n.get('waits_on') or ['a subplan'])}" for n in blocked]
+        out.append("")
+    delivered = [n for n in nodes if n.get("link") and n["state"] in {"done", "review"}]
+    if delivered:
+        out.append("## Delivered")
+        for n in delivered:
+            r = n.get("receipt") or {}
+            session = r.get("session") if isinstance(r.get("session"), dict) else {}
+            used = [
+                str(r.get("harness") or session.get("harness") or ""),
+                str(r.get("model") or ""),
+                f"effort {r['effort']}" if r.get("effort") else "",
+                f"{session['output_tokens']} output tokens" if session.get("output_tokens") else "",
+                f"${r['costUsd']:.2f}" if isinstance(r.get("costUsd"), (int, float)) else "",
+                f"{r['rounds']} deliveries" if (r.get("rounds") or 0) > 1 else "",
+                (
+                    f"{r['pushbacks']} pushback{'s' if r['pushbacks'] != 1 else ''}"
+                    if r.get("pushbacks")
+                    else ""
+                ),
+            ]
+            detail = ", ".join(u for u in used if u)
+            out.append(f"- {label(n)}: {n['link']}" + (f" ({detail})" if detail else ""))
+            if n.get("handoff"):
+                out.append(f"  - Handoff: {n['handoff']}")
+        out.append("")
+    if state.get("warnings"):
+        out += ["## Warnings from `check`", *[f"- {w}" for w in state["warnings"]], ""]
+    out += [f"Engine commands start with: `{cli}`", ""]
+    return "\n".join(out)
 
 
 # --- verbs: each returns (exit code, text) -----------------------------------
@@ -1218,6 +1568,18 @@ def do_ready(plan: Plan) -> tuple[int, str]:
     if waiting:
         parts.append(f"waiting for {plan.owner}'s acceptance: {', '.join(waiting)}")
     return 0, "; ".join(parts)
+
+
+def do_status(plan: Plan) -> tuple[int, str]:
+    """Print the current view and refresh current.md and the static dashboard beside the plan."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import dashboard
+
+    state = dashboard.snapshot(plan.path)
+    write_static_dashboard(plan.path, state)
+    return 0, render_current(state, plan.path)
 
 
 def do_show(plan: Plan) -> tuple[int, str]:
@@ -1387,16 +1749,44 @@ def do_brief(plan: Plan, key: str) -> tuple[int, str]:
         return 0, "\n".join(out).rstrip()
     out += [
         "## Scope",
-        "Do only what the done condition needs. Other work you find is not yours: report it to "
-        "the coordinator to add with `add` and keep going. Do not run test suites, typechecks, "
-        "or E2E verifications inside a builder subagent loop; verification is externalized and "
-        "run by the coordinator at delivery or in batches.",
+        "Finish everything the done condition needs, and nothing else. Work you find outside it "
+        "goes under Open in your handoff, so the coordinator can add it as its own node. Run "
+        "the checks that cover the files you wrote. Leave whole-repository suites, builds and "
+        "end-to-end runs to the coordinator: other builders may be writing in the same checkout, "
+        "so those results would not describe your work.",
         "",
+    ]
+    if node.get("kind") in HANDOFF_KINDS:
+        where = handoff_default(
+            plan.root,
+            key,
+            attempt_of(claims[key]) if key in claims else "<attempt id printed by claim>",
+        )
+        out += [
+            "## Hand off",
+            "Your result is the handoff file, not your reply. Write it before you finish, at:",
+            "",
+            f"`{where}`",
+            "",
+            "Write for a reader who has not seen your session and may be arriving from other "
+            "work: full sentences, plain words, the key point first, no term you coined while "
+            "working. Use these five sections, each with content:",
+            "",
+            "```markdown",
+            HANDOFF_TEMPLATE.rstrip(),
+            "```",
+            "",
+            "Then reply with one line that names the handoff file. The engine refuses a delivery "
+            "whose handoff is missing, has an empty section, or still holds the template text.",
+            "",
+        ]
+    out += [
         "## Deliver",
         f"Hand in a link to the deliverable itself: `deliver {key} --link <path or URL> --token "
         "<claim token>`. The "
         "link must open the work (a file, a commit, a page), not a note about it. A missing or "
-        "dead link is not done.",
+        "dead link is not done. Add `--session <transcript path or session id> --harness "
+        "<claude-code|codex|agy|agent-sdk>` so the engine measures what the work used.",
     ]
     if node.get("verify"):
         out.append(
@@ -1419,6 +1809,9 @@ def do_claim(plan: Plan, key: str, agent: str) -> tuple[int, str]:
             )
         if key in plan.claims():
             return 1, f"{key} is already claimed by {plan.claims()[key].get('agent')}"
+        refusal = plan.dispatch_refusal()
+        if refusal:
+            return 1, refusal
         if not plan.ready(key):
             return 1, f"{key} is not ready ({plan.state(key)})"
         agent_norm = (agent or "").strip()
@@ -1446,6 +1839,25 @@ def do_claim(plan: Plan, key: str, agent: str) -> tuple[int, str]:
         "Pass --token to deliver, release or push back from this claim. It is shown once; only "
         "its hash is stored."
     )
+
+
+def session_usage(ref: str, harness: str | None = None) -> dict[str, Any]:
+    """What a worker's own session record says it used. Never raises: an unreadable or unknown
+    record yields `usage_source: unknown`, which is a different fact from zero."""
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import usage
+
+        return usage.measure(ref, harness)
+    except Exception as exc:  # measurement must not decide whether work is delivered
+        return {
+            "ref": ref,
+            "harness": harness,
+            "usage_source": "unknown",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
 
 
 def run_verify(plan: Plan, key: str) -> tuple[bool, int, str]:
@@ -1484,6 +1896,10 @@ def do_deliver(
     model: str | None = None,
     tokens: int | None = None,
     cost_usd: float | None = None,
+    handoff: str | None = None,
+    session: str | None = None,
+    harness: str | None = None,
+    effort: str | None = None,
 ) -> tuple[int, str]:
     kind = plan.nodes[key].get("kind")
     if kind == "subplan":
@@ -1496,11 +1912,37 @@ def do_deliver(
         )
     # The live claim is checked here, before the expensive checks, and again under the lock.
     clear_plan_cache()
-    problem = Plan(plan.path).claim_problem(key, token)
+    before = Plan(plan.path)
+    problem = before.claim_problem(key, token)
     if problem:
         return 1, f"{problem}; nothing was delivered"
+    broken = before.seal_problems()
+    if broken:
+        return 1, before.dispatch_refusal() or "the plan no longer matches its seal"
     if not link_resolves(link, plan.root):
         return 1, f"{link} does not resolve; nothing was delivered"
+    handoff_ref: str | None = None
+    if kind in HANDOFF_KINDS or handoff:
+        attempt_id = attempt_of(before.claims()[key])
+        handoff_file = Path(os.path.expanduser(handoff)) if handoff else handoff_default(
+            plan.root, key, attempt_id
+        )
+        if not handoff_file.is_absolute():
+            handoff_file = plan.root / handoff_file
+        problem = handoff_problem(handoff_file)
+        if problem:
+            return (
+                1,
+                f"{problem}; nothing was delivered. The worker writes its handoff to "
+                f"{handoff_default(plan.root, key, attempt_id)} with the sections "
+                f"{', '.join(HANDOFF_SECTIONS)} (`brief {key}` shows the template); a chat reply "
+                "is not a handoff",
+            )
+        try:
+            handoff_ref = str(handoff_file.resolve().relative_to(plan.root.resolve()))
+        except ValueError:
+            handoff_ref = str(handoff_file)
+    usage = session_usage(session, harness) if session else None
 
     verify_ok, verify_ms, verify_err = run_verify(plan, key)
     repo_rev = git_head_rev(plan.root)
@@ -1533,6 +1975,20 @@ def do_deliver(
             "verify_ok": verify_ok,
             "verify_ms": verify_ms,
         }
+        if handoff_ref:
+            ev["handoff"] = handoff_ref
+            ev["handoff_sha256"] = sha256_file(plan.root / handoff_ref)
+        if harness:
+            ev["harness"] = harness
+        if effort:
+            ev["effort"] = effort
+        if usage is not None:
+            # Measured from the session's own record. Numbers a dispatcher types are kept apart
+            # below and never overwrite these.
+            ev["session"] = usage
+            ev.setdefault("harness", usage.get("harness"))
+            if model is None and usage.get("model"):
+                model = usage["model"]
         if model is not None:
             ev["model"] = model
         if tokens is not None:
@@ -1630,6 +2086,15 @@ def do_pushback(
         desc = plan.descendants(key)
         anc_by = plan.ancestors(by)
         intermediate = [m for m in plan.topo() if m in (desc & anc_by)]
+        # A gate in between had passed the work now being reopened. Record what it passed, taken
+        # before anything is reopened, so the reason reaches its next review as a finding and
+        # that review cannot run on the same bytes.
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        passed: dict[str, tuple[dict[str, str], str]] = {
+            mid: work_digests(plan.review_manifest(mid))
+            for mid in intermediate
+            if plan.nodes[mid].get("kind") == "gate" and plan.latest_delivery(mid) is not None
+        }
 
         log_event(
             plan.root,
@@ -1639,17 +2104,18 @@ def do_pushback(
         cascaded: list[str] = []
         for mid in intermediate:
             if plan.nodes[mid].get("kind") != "subplan" and plan.latest_delivery(mid) is not None:
-                log_event(
-                    plan.root,
-                    {
-                        "event": "pushback",
-                        "node": mid,
-                        "by": by,
-                        "cascade_from": key,
-                        "reason": f"cascade from {key}: {reason}",
-                    },
-                    refresh_dashboard=False,
-                )
+                cascade: dict[str, Any] = {
+                    "event": "pushback",
+                    "node": mid,
+                    "by": by,
+                    "cascade_from": key,
+                    "reason": f"cascade from {key}: {reason}",
+                }
+                if mid in passed:
+                    cascade["origin_reason"] = reason
+                    cascade["reopened"] = f"reopened-{mid}-{stamp}-{canonical_digest([key, by, reason])[:6]}"
+                    cascade["work"], cascade["block_work"] = passed[mid]
+                log_event(plan.root, cascade, refresh_dashboard=False)
                 cascaded.append(mid)
 
         live_claims = Plan(plan.path).claims()
@@ -1745,9 +2211,16 @@ def do_review(plan: Plan) -> tuple[int, str]:
     return 0, "\n".join(lines)
 
 
-def do_accept(plan: Plan, key: str, attempt: str | None = None) -> tuple[int, str]:
+def do_accept(
+    plan: Plan,
+    key: str,
+    attempt: str | None = None,
+    note: str | None = None,
+    run_by: str | None = None,
+) -> tuple[int, str]:
     """The owner accepts a delivered outcome (people only). `attempt`, when given, names the
-    delivery that was shown: a different current delivery is not accepted in its place."""
+    delivery that was shown: a different current delivery is not accepted in its place. `note`
+    keeps the owner's words; `run_by` says who typed the command when the owner delegated it."""
     if not plan.is_sink(key):
         return 1, f"{key} is not an outcome; its successors accept it by building on it"
     if plan.nodes[key].get("kind") == "subplan":
@@ -1766,10 +2239,17 @@ def do_accept(plan: Plan, key: str, attempt: str | None = None) -> tuple[int, st
                 f"attempt {attempt} is not {key}'s current delivery (attempt {shown}): a "
                 "different result is delivered than the one named, so nothing was accepted",
             )
-        log_event(
-            plan.root,
-            {"event": "accept", "node": key, "by": plan.owner, "delivery_attempt": shown},
-        )
+        event: dict[str, Any] = {
+            "event": "accept",
+            "node": key,
+            "by": plan.owner,
+            "delivery_attempt": shown,
+        }
+        if (note or "").strip():
+            event["note"] = (note or "").strip()
+        if run_by and run_by != "unknown":
+            event["run_by"] = run_by
+        log_event(plan.root, event)
     return 0, f"accepted {key} (delivery attempt {shown})"
 
 
@@ -1991,6 +2471,12 @@ def build_review_prompt(
             )
         out.append(f"- Deliverable: {shown(n['link'])}")
         out += [f"- Declared file: {shown(f)}" for f in n["declared_files"]]
+        if n.get("handoff"):
+            out.append(
+                f"- Builder's handoff: {shown(n['handoff'])}. It is the builder's own account: "
+                "check what it claims against the files, and treat what it lists under Open as "
+                "leads. It is not evidence by itself."
+            )
     if manifest["documents"]:
         out += ["", "## Reference documents"]
         out += [f"- {name}: {shown(fp)}" for name, fp in manifest["documents"].items()]
@@ -2064,6 +2550,9 @@ def review_refusal(plan: Plan, key: str) -> tuple[str | None, dict[str, Any] | N
             "a dispatcher recovers a dead review with `release --attempt`",
             None,
         )
+    refusal = plan.dispatch_refusal()
+    if refusal:
+        return refusal, None
     if not plan.ready(key):
         return f"{key} is not ready ({plan.state(key)})", None
     manifest = plan.review_manifest(key)
@@ -2445,8 +2934,47 @@ def do_add(path: Path, key: str, fields: dict) -> tuple[int, str]:
         hard = plan.structural()
         if hard:
             return 1, "\n".join(f"HARD {h}" for h in hard)
+        broken = plan.seal_problems()
+        if broken:
+            return 1, (
+                f"adding {key} here would change what {plan.owner} sealed ({'; '.join(broken)}). "
+                "Add discovered work before the outcome it serves, or bring a changed outcome to "
+                f"{plan.owner}. Nothing was added"
+            )
         save_plan(plan)
     return 0, f"added {describe(plan, key)}"
+
+
+def do_seal(plan: Plan, note: str | None = None) -> tuple[int, str]:
+    """The owner confirms what this plan promises (people only; not on MCP)."""
+    hard = plan.structural()
+    if hard:
+        return 1, "the graph has hard failures; fix them before sealing\n" + "\n".join(hard)
+    with locked(plan.root):
+        clear_plan_cache()
+        fresh = Plan(plan.path)
+        promised = fresh.promises()
+        if not promised["outcomes"]:
+            return 1, "this plan has no outcome to seal"
+        log_event(
+            plan.root,
+            {
+                "event": "seal",
+                "by": fresh.owner,
+                "note": (note or "").strip(),
+                "promises": promised,
+                "digest": canonical_digest(promised),
+            },
+        )
+    lines = [f"sealed by {fresh.owner}: {canonical_digest(promised)[:12]}"]
+    lines += [f"  document {name}" for name in promised["documents"]]
+    lines += [f"  outcome {key}: {o['done_when']}" for key, o in promised["outcomes"].items()]
+    lines.append(f"  {len(promised['requirements'])} requirement(s)")
+    lines.append(
+        "The task plan may still change. These outcomes, their criteria, the documents and the "
+        f"requirements may not, until {fresh.owner} seals again."
+    )
+    return 0, "\n".join(lines)
 
 
 VERBS_WITH_ID = {
@@ -2465,12 +2993,14 @@ ALL_VERBS = [
     "check",
     "ready",
     "show",
+    "status",
     "brief",
     "claim",
     "deliver",
     "pushback",
     "release",
     "review",
+    "seal",
     "accept",
     "send-back",
     "review-gate",
@@ -2498,7 +3028,19 @@ def main() -> int:
     )
     parser.add_argument("--finding")
     parser.add_argument("--resolution", choices=RESOLUTIONS)
-    parser.add_argument("--effort", choices=["low", "medium", "high", "max"])
+    parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
+    parser.add_argument(
+        "--handoff",
+        help="the worker's handoff file (deliver); default handoffs/<node>.<attempt>.md",
+    )
+    parser.add_argument(
+        "--session",
+        help="the worker session's transcript, receipt or id (deliver); usage is measured from it",
+    )
+    parser.add_argument(
+        "--harness",
+        help="what ran the work or the review: claude-code, codex, agy, agent-sdk",
+    )
     parser.add_argument("--max-turns", type=int)
     parser.add_argument("--max-budget-usd", type=float)
     parser.add_argument("--timeout", type=float, help="review wall-clock limit in seconds")
@@ -2588,6 +3130,7 @@ def main() -> int:
                 "check": lambda: do_check(plan),
                 "ready": lambda: do_ready(plan),
                 "show": lambda: do_show(plan),
+                "status": lambda: do_status(plan),
                 "brief": lambda: do_brief(plan, args.id),
                 "claim": lambda: do_claim(plan, args.id, args.agent),
                 "deliver": lambda: do_deliver(
@@ -2600,6 +3143,10 @@ def main() -> int:
                     model=args.model,
                     tokens=args.tokens,
                     cost_usd=args.cost,
+                    handoff=args.handoff,
+                    session=args.session,
+                    harness=args.harness,
+                    effort=args.effort,
                 ),
                 "pushback": lambda: do_pushback(plan, args.id, args.by, args.reason, args.token),
                 "release": lambda: do_release(
@@ -2618,7 +3165,8 @@ def main() -> int:
                     plan, args.id, args.finding, args.resolution, args.link, args.reason
                 ),
                 "review": lambda: do_review(plan),
-                "accept": lambda: do_accept(plan, args.id, args.attempt),
+                "seal": lambda: do_seal(plan, args.note),
+                "accept": lambda: do_accept(plan, args.id, args.attempt, args.note, args.agent),
                 "send-back": lambda: do_send_back(
                     plan, args.id, args.attempt, args.reason, args.link
                 ),

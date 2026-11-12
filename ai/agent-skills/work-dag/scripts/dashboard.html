@@ -98,6 +98,8 @@ function renderInspector(){
     ${(x.files||[]).length ? `<div class="kv"><b>Exclusive target files (${x.files.length}):</b> ${(x.files||[]).map(f => `<code>${esc(f)}</code>`).join(", ")}</div>` : ""}
     ${x.verify ? `<div class="kv"><b>Verify oracle:</b> <code>${esc(x.verify)}</code></div>` : ""}
     ${x.link ? `<div class="kv"><b>Deliverable:</b> ${linkHtml(x.link)}</div>` : ""}
+    ${x.handoff ? `<div class="kv"><b>Handoff:</b> ${linkHtml(x.handoff)}</div>` : ""}
+    ${(x.findings||[]).length ? `<div class="kv"><b>Open findings:</b><ul>${x.findings.map(f => `<li><code>${esc(f.ref)}</code> on ${esc(f.node || "the block")}: ${esc(f.summary)}</li>`).join("")}</ul></div>` : ""}
     ${x.brief ? `<div class="kv"><b>Self-contained brief:</b><pre>${esc(x.brief)}</pre></div>` : ""}
   </div>`;
 }

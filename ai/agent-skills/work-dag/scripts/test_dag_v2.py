@@ -49,14 +49,33 @@ def write_yaml(path: Path, data: dict) -> None:
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
-def claim(p_path: Path, node: str, agent: str = "flash-builder") -> tuple[str, str]:
-    """Claim a node the supported way and return (token, attempt id)."""
+HANDOFF = (
+    "## Result\nBuilt {node}.\n\n## Evidence\nRan the node's check; it passed.\n\n"
+    "## Decisions\nNone.\n\n## Open\nNone.\n\n## Next\nBuild on it.\n"
+)
+
+
+def write_handoff(p_path: Path, node: str, attempt: str, text: str | None = None) -> Path:
+    path = dag.handoff_default(p_path.parent, node, attempt)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(HANDOFF.format(node=node) if text is None else text, encoding="utf-8")
+    return path
+
+
+def claim(
+    p_path: Path, node: str, agent: str = "flash-builder", *, handoff: bool = True
+) -> tuple[str, str]:
+    """Claim a node the supported way and return (token, attempt id).
+
+    A worker writes its handoff before it delivers, so the helper writes one unless told not to.
+    """
     code, text = dag.do_claim(dag.Plan(p_path), node, agent)
     assert code == 0, text
-    return (
-        re.search(r"^token: (\S+)$", text, re.M).group(1),
-        re.search(r"^attempt: (\S+)$", text, re.M).group(1),
-    )
+    token = re.search(r"^token: (\S+)$", text, re.M).group(1)
+    attempt = re.search(r"^attempt: (\S+)$", text, re.M).group(1)
+    if handoff:
+        write_handoff(p_path, node, attempt)
+    return token, attempt
 
 
 def build(p_path: Path, node: str, artifact: Path, content: str = "ok", **telemetry) -> str:
@@ -492,7 +511,9 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertEqual(node_events(p_path, "slow", "deliver"), [])
         self.assertEqual(plan.claims()["slow"]["agent"], "newer")
 
-        newer = re.search(r"^token: (\S+)$", (plan_dir / "newer.txt").read_text(), re.M).group(1)
+        claimed = (plan_dir / "newer.txt").read_text()
+        newer = re.search(r"^token: (\S+)$", claimed, re.M).group(1)
+        write_handoff(p_path, "slow", re.search(r"^attempt: (\S+)$", claimed, re.M).group(1))
         code, msg = dag.do_deliver(dag.Plan(p_path), "slow", str(out), "current result", token=newer)
         self.assertEqual(code, 0, msg)
         (delivery,) = node_events(p_path, "slow", "deliver")
@@ -582,8 +603,15 @@ class TestWorkDagV2(unittest.TestCase):
         code, text = mcp_server.call("claim", {**plan_arg, "id": "step-a", "agent": "flash-1"})
         self.assertEqual(code, 0, text)
         token = re.search(r"^token: (\S+)$", text, re.M).group(1)
+        attempt = re.search(r"^attempt: (\S+)$", text, re.M).group(1)
         deliver = {**plan_arg, "id": "step-a", "link": str(self.art_a)}
         self.assertEqual(mcp_server.call("deliver", deliver)[0], 1)
+        # Over MCP too, a worker's delivery needs its handoff file.
+        code, text = mcp_server.call("deliver", {**deliver, "token": token})
+        self.assertEqual(code, 1)
+        self.assertIn("a chat reply is not a handoff", text)
+        self.assertIn("handoff", tools["deliver"]["inputSchema"]["properties"])
+        write_handoff(p_path, "step-a", attempt)
         self.assertEqual(mcp_server.call("deliver", {**deliver, "token": token, "model": "flash"})[0], 0)
         self.assertEqual(mcp_server.call("deliver", {**plan_arg, "id": "block-gate", "link": str(self.art_a)})[0], 1)
         build(p_path, "step-b", self.art_b, "beta")
@@ -1140,6 +1168,345 @@ class TestWorkDagV2(unittest.TestCase):
         page = (SCRIPT_DIR / "dashboard.html").read_text(encoding="utf-8")
         self.assertIn("x.steps", page)
         self.assertNotIn("deliver ${", page)
+
+    # --- handoffs: a worker's result is a file, not a chat reply --------------
+
+    def test_delivery_needs_a_written_handoff(self) -> None:
+        plan_dir = self.base / "handoff-plan"
+        p_path = plan_dir / "plan.yaml"
+        pick = {"title": "Pick", "kind": "decision", "owner": "carlos", "done_when": "chosen", "after": []}
+        write_yaml(p_path, {"title": "Handoff", "owner": "carlos", "nodes": {"pick": pick, "make": task("Make", ("pick",))}})
+        out = plan_dir / "out.txt"
+        out.write_text("result", encoding="utf-8")
+
+        # The owner's own decision is not a worker's result: it needs no handoff.
+        token, _ = claim(p_path, "pick", "carlos", handoff=False)
+        self.assertEqual(dag.do_deliver(dag.Plan(p_path), "pick", str(out), "chose", token=token)[0], 0)
+
+        token, attempt = claim(p_path, "make", handoff=False)
+        where = dag.handoff_default(plan_dir, "make", attempt)
+
+        def deliver(**kw) -> tuple[int, str]:
+            return dag.do_deliver(dag.Plan(p_path), "make", str(out), "built", token=token, **kw)
+
+        # Nothing written: refused, and the claim is still the worker's to finish.
+        code, msg = deliver()
+        self.assertEqual(code, 1)
+        self.assertIn(str(where), msg)
+        self.assertIn("a chat reply is not a handoff", msg)
+        self.assertEqual(node_events(p_path, "make", "deliver"), [])
+        self.assertIn("make", dag.Plan(p_path).claims())
+
+        # The untouched template, a missing section and an empty section are not handoffs.
+        write_handoff(p_path, "make", attempt, dag.HANDOFF_TEMPLATE)
+        self.assertIn("still holds the template text", deliver()[1])
+        write_handoff(p_path, "make", attempt, "## Result\nBuilt it.\n\n## Evidence\nRan it.\n")
+        self.assertIn("has no section: Decisions, Open, Next", deliver()[1])
+        write_handoff(p_path, "make", attempt, HANDOFF.format(node="make").replace("## Open\nNone.", "## Open\n"))
+        self.assertIn("has nothing under: Open", deliver()[1])
+        self.assertEqual(node_events(p_path, "make", "deliver"), [])
+
+        # A written handoff delivers, and the delivery names the file and its content.
+        write_handoff(p_path, "make", attempt)
+        code, msg = deliver()
+        self.assertEqual(code, 0, msg)
+        (delivery,) = node_events(p_path, "make", "deliver")
+        self.assertEqual(delivery["handoff"], f"handoffs/make.{attempt}.md")
+        self.assertEqual(delivery["handoff_sha256"], dag.sha256_file(where))
+        self.assertEqual(dag.Plan(p_path).node_receipt("make")["handoff"], delivery["handoff"])
+
+        # The brief told the worker where to write it, and what to write.
+        _, brief = dag.do_brief(dag.Plan(p_path), "make")
+        self.assertIn("## Hand off", brief)
+        for section in dag.HANDOFF_SECTIONS:
+            self.assertIn(f"## {section}", brief)
+        self.assertNotIn("## Hand off", dag.do_brief(dag.Plan(p_path), "pick")[1])
+
+    def test_work_delivered_before_handoffs_existed_stays_delivered(self) -> None:
+        p_path = self.gate_plan()
+        self.art_a.write_text("alpha", encoding="utf-8")
+        (p_path.parent / "runs.jsonl").write_text(
+            json.dumps({"event": "deliver", "node": "step-a", "link": str(self.art_a), "verify_ok": True}) + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(dag.Plan(p_path).state("step-a"), "done")
+        manifest = dag.Plan(p_path).review_manifest("block-gate")
+        self.assertNotIn("handoff", manifest["work"][0])
+
+    def test_handoff_is_reviewed_and_a_changed_handoff_is_changed_work(self) -> None:
+        p_path = self.built_block()
+        manifest = dag.Plan(p_path).review_manifest("block-gate")
+        self.assertTrue(all(n["handoff"]["sha256"] for n in manifest["work"]))
+        before, _ = dag.work_digests(manifest)
+
+        reviewer = FakeReviewer("findings", (finding("F1", "step-b"),))
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=reviewer)
+        self.assertEqual(code, 1, msg)
+        self.assertIn("Builder's handoff", reviewer.calls[0]["prompt"])
+        self.assertIn("It is not evidence by itself", reviewer.calls[0]["prompt"])
+
+        # The builder answers the finding with evidence in its handoff; the bytes of the
+        # deliverable stay as they were. That is changed work, so the next review may run.
+        self.assertEqual(dag.do_pushback(dag.Plan(p_path), "step-b", "block-gate", "F1")[0], 0)
+        token, attempt = claim(p_path, "step-b")
+        write_handoff(
+            p_path, "step-b", attempt,
+            HANDOFF.format(node="step-b").replace("it passed.", "it passed. b.txt:1 handles the edge case."),
+        )
+        code, msg = dag.do_deliver(dag.Plan(p_path), "step-b", str(self.art_b), "rebuttal", token=token)
+        self.assertEqual(code, 0, msg)
+        after, _ = dag.work_digests(dag.Plan(p_path).review_manifest("block-gate"))
+        self.assertEqual(before["step-a"], after["step-a"])
+        self.assertNotEqual(before["step-b"], after["step-b"])
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))
+        self.assertEqual(code, 0, msg)
+
+    # --- the owner's seal: the plan may change, the promises may not ----------
+
+    def test_sealed_promises_cannot_be_changed_or_dropped_by_a_run(self) -> None:
+        plan_dir = self.base / "sealed-plan"
+        p_path = plan_dir / "plan.yaml"
+        nodes = {
+            "build": {**task("Build"), "implements": ["REQ-A"]},
+            "ship": {**task("Ship", ("build",)), "implements": ["REQ-B"]},
+        }
+        doc = {"title": "Sealed", "owner": "carlos", "seal": "required", "nodes": nodes}
+        write_yaml(p_path, doc)
+        (plan_dir / "spec.md").write_text("- REQ-A: connectors work\n- REQ-B: it ships\n", encoding="utf-8")
+        (plan_dir / "release.md").write_text("# Release\nCarlos: both, in full.\n", encoding="utf-8")
+        out = plan_dir / "out.txt"
+        out.write_text("x", encoding="utf-8")
+
+        # A plan that requires a seal dispatches nothing before the owner confirms it.
+        code, msg = dag.do_claim(dag.Plan(p_path), "build", "flash")
+        self.assertEqual(code, 1)
+        self.assertIn("waits for carlos's seal", msg)
+        self.assertIn("waiting for carlos's seal", "\n".join(dag.Plan(p_path).check()[1]))
+        self.assertIn("seal", dashboard.snapshot(p_path) and (plan_dir / "plan.yaml").read_text())
+        self.assertNotIn("seal", {t["name"] for t in mcp_server.TOOLS})
+
+        sealed = cli(p_path, "seal", "--note", "both, in full")
+        self.assertEqual(sealed.returncode, 0, sealed.stderr)
+        self.assertIn("outcome ship", sealed.stdout)
+        seal = dag.Plan(p_path).seal()
+        self.assertEqual((seal["by"], seal["note"]), ("carlos", "both, in full"))
+        self.assertEqual(dag.Plan(p_path).check()[0], [])
+        token = build(p_path, "build", out)
+        self.assertTrue(token)
+
+        # The task plan may still grow: work found along the way goes in before the outcome.
+        code, msg = dag.do_add(p_path, "harden", {"title": "Harden", "done_when": "hardened", "after": ["build"], "before": ["ship"]})
+        self.assertEqual(code, 0, msg)
+        self.assertEqual(dag.Plan(p_path).seal_problems(), [])
+
+        # Appending work after the outcome would turn the promise into an intermediate step.
+        code, msg = dag.do_add(p_path, "later", {"title": "Later", "done_when": "later", "after": ["ship"]})
+        self.assertEqual(code, 1)
+        self.assertIn("ship is no longer an outcome", msg)
+        self.assertNotIn("later", dag.Plan(p_path).nodes)
+
+        # Narrowing the promise by hand is caught: a criterion, a requirement, a document.
+        def edited(change) -> list[str]:
+            data = yaml.safe_load(p_path.read_text(encoding="utf-8"))
+            change(data)
+            write_yaml(p_path, data)
+            dag.clear_plan_cache()
+            return dag.Plan(p_path).seal_problems()
+
+        original = p_path.read_text(encoding="utf-8")
+        self.assertEqual(
+            edited(lambda d: d["nodes"]["ship"].update(done_when="a stub ships")),
+            ["outcome ship's done condition changed"],
+        )
+        code, msg = dag.do_claim(dag.Plan(p_path), "harden", "flash")
+        self.assertEqual(code, 1)
+        self.assertIn("no longer matches what carlos sealed", msg)
+        self.assertTrue(any(h.startswith("sealed release:") for h in dag.Plan(p_path).check()[0]))
+        p_path.write_text(original, encoding="utf-8")
+        self.assertEqual(
+            edited(lambda d: d["nodes"]["ship"].update(implements=[])),
+            ["outcome ship no longer implements REQ-B"],
+        )
+        p_path.write_text(original, encoding="utf-8")
+        dag.clear_plan_cache()
+        (plan_dir / "spec.md").write_text("- REQ-A: connectors work\n", encoding="utf-8")
+        self.assertEqual(
+            dag.Plan(p_path).seal_problems(),
+            ["spec.md changed after it was sealed", "requirement(s) removed: REQ-B"],
+        )
+
+        # The owner confirming the change is the only way forward other than restoring it.
+        self.assertEqual(edited(lambda d: d["nodes"]["ship"].update(implements=[]))[-1:], ["requirement(s) removed: REQ-B"])
+        self.assertEqual(cli(p_path, "seal", "--note", "drop B").returncode, 0)
+        dag.clear_plan_cache()
+        self.assertEqual(dag.Plan(p_path).seal_problems(), [])
+        self.assertEqual(dag.do_claim(dag.Plan(p_path), "harden", "flash")[0], 0)
+
+        # The current view leads with the seal and with what needs the owner.
+        view = (plan_dir / "current.md").read_text(encoding="utf-8")
+        self.assertIn("carlos sealed this release", view)
+        self.assertIn("## Needs carlos", view)
+        self.assertIn("## In progress", view)
+
+    def test_unsealed_plans_still_run_and_say_so(self) -> None:
+        p_path = self.gate_plan()
+        build(p_path, "step-a", self.art_a, "alpha")
+        self.assertIn("not sealed: carlos never confirmed", "\n".join(dag.Plan(p_path).check()[1]))
+
+    def test_checks_that_prove_nothing_are_named(self) -> None:
+        plan_dir = self.base / "weak-plan"
+        p_path = plan_dir / "plan.yaml"
+        write_yaml(p_path, {"title": "Weak", "owner": "carlos", "nodes": {
+            "none": task("No check"),
+            "exists": {**task("Exists", ("none",)), "verify": "test -s out.txt && rg -q done out.txt"},
+            "real": {**task("Real", ("exists",)), "verify": "python3 -m unittest discover -s tests"},
+        }})
+        soft = "\n".join(dag.Plan(p_path).check()[1])
+        self.assertIn("none: no verify command", soft)
+        self.assertIn("exists: verify only checks that a file or a string exists", soft)
+        self.assertNotIn("real:", soft)
+
+    # --- findings left open by the Turn 2.5 review --------------------------
+
+    def test_a_finding_the_next_review_does_not_raise_again_is_closed(self) -> None:
+        p_path = self.built_block()
+        first = FakeReviewer("findings", (finding("F1", "step-a", "a is wrong"), finding("F2", "step-b", "b is wrong")))
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=first)[0], 1)
+        # Reopening step-a cascades to step-b, which builds on it.
+        self.assertEqual(dag.do_pushback(dag.Plan(p_path), "step-a", "block-gate", "repair")[0], 0)
+        build(p_path, "step-a", self.art_a, "alpha repaired")
+        build(p_path, "step-b", self.art_b, "beta still wrong")
+
+        # The second review sees both, and raises only the one that is still present.
+        second = FakeReviewer("findings", (finding("G1", "step-b", "b is still wrong"),))
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=second)[0], 1)
+        open_, resolved = dag.Plan(p_path).findings("block-gate")
+        self.assertEqual([f["id"] for f in open_], ["G1"])
+        self.assertEqual({f["id"]: f["resolution"] for f in resolved}, {"F1": "not raised again", "F2": "not raised again"})
+        # step-a's builder is no longer told to repair a finding nobody holds against it.
+        self.assertEqual(dag.Plan(p_path).findings_against("step-a"), [])
+        self.assertNotIn("Review findings to repair", dag.do_brief(dag.Plan(p_path), "step-a")[1])
+        self.assertIn("b is still wrong", dag.do_brief(dag.Plan(p_path), "step-b")[1])
+
+    def test_a_gate_reopened_from_downstream_learns_why_and_waits_for_changed_work(self) -> None:
+        p_path = self.built_block()
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))[0], 0)
+        out = p_path.parent / "out.txt"
+        build(p_path, "sink-out", out, "v1")
+        delivery = dag.Plan(p_path).latest_delivery("sink-out")
+        code, msg = dag.do_send_back(dag.Plan(p_path), "sink-out", dag.attempt_of(delivery), "the totals are wrong")
+        self.assertEqual(code, 0, msg)
+
+        # The executor reworks under the existing grant: the outcome's claim reopens step-a.
+        token, _ = claim(p_path, "sink-out", "dispatcher")
+        code, msg = dag.do_pushback(dag.Plan(p_path), "step-a", "sink-out", "carlos: the totals are wrong", token)
+        self.assertEqual(code, 0, msg)
+        (found,) = dag.Plan(p_path).findings("block-gate")[0]
+        self.assertEqual((found["id"], found["node"], found["source"]), ("UP", "step-a", "downstream"))
+        self.assertEqual(found["summary"], "carlos: the totals are wrong")
+        self.assertIn("the totals are wrong", dag.do_brief(dag.Plan(p_path), "step-a")[1])
+
+        # The same bytes handed in again are not a repair: the gate will not review them.
+        build(p_path, "step-a", self.art_a, "alpha")
+        build(p_path, "step-b", self.art_b, "beta")
+        idle = FakeReviewer("pass")
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=idle)
+        self.assertEqual(code, 1)
+        self.assertIn("findings whose reviewed work is unchanged", msg)
+        self.assertEqual(idle.calls, [])
+
+        # Changed work is reviewed, and the reviewer is told the owner's reason.
+        self.assertEqual(dag.do_pushback(dag.Plan(p_path), "step-a", "block-gate", "repair the totals")[0], 0)
+        build(p_path, "step-a", self.art_a, "alpha with right totals")
+        build(p_path, "step-b", self.art_b, "beta")
+        reviewer = FakeReviewer("pass")
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=reviewer)
+        self.assertEqual(code, 0, msg)
+        self.assertIn("carlos: the totals are wrong", reviewer.calls[0]["prompt"])
+        self.assertEqual(dag.Plan(p_path).findings("block-gate"), ([], []))
+
+    def test_a_delegated_acceptance_says_who_ran_it(self) -> None:
+        p_path = self.built_block()
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))[0], 0)
+        build(p_path, "sink-out", p_path.parent / "out.txt", "v1")
+        attempt = dag.attempt_of(dag.Plan(p_path).latest_delivery("sink-out"))
+        done = cli(p_path, "accept", "sink-out", "--attempt", attempt, "--note", "your call", "--agent", "reconciler")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (accepted,) = node_events(p_path, "sink-out", "accept")
+        self.assertEqual((accepted["by"], accepted["note"], accepted["run_by"]), ("carlos", "your call", "reconciler"))
+
+    # --- measured usage: read from the session's own record ------------------
+
+    def test_usage_is_measured_from_the_session_record(self) -> None:
+        import usage
+
+        def line(mid: str, model: str, out: int, **more) -> str:
+            use = {"input_tokens": 2, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 10,
+                   "output_tokens": out, "output_tokens_details": {"thinking_tokens": 3}}
+            return json.dumps({"type": "assistant", "sessionId": "s-1", "agentId": "a-1", "effort": "high",
+                               "timestamp": more.get("ts", "2026-01-01T00:00:00Z"),
+                               "message": {"id": mid, "model": model, "usage": use}})
+
+        claude = self.base / "agent-a-1.jsonl"
+        # One response is written once per content block: the same message id must count once.
+        claude.write_text("\n".join([
+            line("m1", "claude-fable-5-2", 20),
+            line("m1", "claude-fable-5-2", 20),
+            line("m2", "claude-fable-5-2", 30, ts="2026-01-01T00:00:05Z"),
+            '{"type": "assistant", "torn',
+        ]) + "\n", encoding="utf-8")
+        got = usage.measure(str(claude))
+        self.assertEqual((got["usage_source"], got["harness"], got["model"]), ("transcript", "claude-code", "claude-fable-5-2"))
+        self.assertEqual((got["requests"], got["output_tokens"], got["input_tokens"]), (2, 50, 4))
+        self.assertEqual((got["cache_read_input_tokens"], got["reasoning_tokens"], got["wall_ms"]), (200, 6, 5000))
+        self.assertEqual(got["cost_basis"], "not-stated")
+        self.assertNotIn("cost_usd", got)
+
+        codex = self.base / "rollout-x.jsonl"
+        total = {"input_tokens": 1000, "cached_input_tokens": 900, "cache_write_input_tokens": 0,
+                 "output_tokens": 40, "reasoning_output_tokens": 15}
+        codex.write_text("\n".join(json.dumps(x) for x in [
+            {"type": "session_meta", "timestamp": "2026-01-01T00:00:00Z", "payload": {"id": "c-1"}},
+            {"type": "turn_context", "payload": {"model": "gpt-6-astra", "effort": "high"}},
+            {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {**total, "output_tokens": 10}}}},
+            {"type": "event_msg", "timestamp": "2026-01-01T00:01:00Z",
+             "payload": {"type": "token_count", "info": {"total_token_usage": total}, "rate_limits": {"plan_type": "pro"}}},
+        ]) + "\n", encoding="utf-8")
+        got = usage.measure(str(codex))
+        # Codex counts cached input inside input_tokens; the totals are running, so the last wins.
+        self.assertEqual((got["harness"], got["model"], got["input_tokens"], got["cache_read_input_tokens"]), ("codex", "gpt-6-astra", 100, 900))
+        self.assertEqual((got["output_tokens"], got["reasoning_tokens"], got["billing"]), (40, 15, "subscription:pro"))
+
+        receipt = self.base / "receipt.json"
+        receipt.write_text(json.dumps({"launcher": {"model": "claude-fable-5-2", "effort": "max"},
+                                       "terminal": {**GOOD_META, "wall_ms": 7}}), encoding="utf-8")
+        got = usage.measure(str(receipt))
+        self.assertEqual((got["usage_source"], got["cost_usd"], got["cost_basis"]), ("receipt", 0.25, "sdk-list-price"))
+        self.assertEqual((got["model"], got["effort"], got["output_tokens"]), ("claude-fable-5-2", "max", 20))
+
+        # Unknown stays unknown: it is not zero, and it never stops a delivery.
+        self.assertEqual(usage.measure("no-such-session-anywhere")["usage_source"], "unknown")
+        empty = self.base / "empty.jsonl"
+        empty.write_text("{}\n", encoding="utf-8")
+        self.assertEqual(usage.measure(str(empty))["usage_source"], "unknown")
+
+        p_path = self.gate_plan()
+        token, _ = claim(p_path, "step-a")
+        self.art_a.write_text("alpha", encoding="utf-8")
+        code, msg = dag.do_deliver(
+            dag.Plan(p_path), "step-a", str(self.art_a), "built", token=token,
+            session=str(claude), tokens=999, effort="high",
+        )
+        self.assertEqual(code, 0, msg)
+        (delivery,) = node_events(p_path, "step-a", "deliver")
+        self.assertEqual((delivery["session"]["output_tokens"], delivery["harness"], delivery["model"]), (50, "claude-code", "claude-fable-5-2"))
+        # What the dispatcher typed is kept beside the measurement, not in place of it.
+        self.assertEqual((delivery["tokens"], delivery["effort"]), (999, "high"))
+        token, _ = claim(p_path, "step-b")
+        self.art_b.write_text("beta", encoding="utf-8")
+        code, msg = dag.do_deliver(dag.Plan(p_path), "step-b", str(self.art_b), "built", token=token, session="gone")
+        self.assertEqual(code, 0, msg)
+        self.assertEqual(node_events(p_path, "step-b", "deliver")[0]["session"]["usage_source"], "unknown")
 
 
 if __name__ == "__main__":

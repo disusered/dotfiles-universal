@@ -93,17 +93,40 @@ TOOLS = [
     tool(
         "deliver",
         "The live claim hands in a node's deliverable: a link (file path or URL) that opens the "
-        "work itself, with optional telemetry for runs.jsonl receipts. Needs the claim's token; a "
-        "released, replaced or already delivered attempt is refused. Gate nodes are refused.",
+        "work itself. A task or question also needs the worker's handoff file, which `brief` "
+        "describes: by default handoffs/<node>.<attempt>.md in the plan folder, with the "
+        "sections Result, Evidence, Decisions, Open and Next. Needs the claim's token; a "
+        "released, replaced or already delivered attempt is refused. Gate nodes are refused. "
+        "Pass `session` so usage is measured from the worker's own record.",
         {
             "id": NODE,
             "link": {"type": "string", "description": "Path or URL of the deliverable itself"},
             "token": TOKEN,
             "note": {"type": "string", "description": "One line on what was produced"},
+            "handoff": {
+                "type": "string",
+                "description": "Path of the handoff file, when it is not at the default path",
+            },
+            "session": {
+                "type": "string",
+                "description": "The worker session's transcript path, receipt path, or session "
+                "or subagent id; the engine reads usage from it",
+            },
+            "harness": {
+                "type": "string",
+                "description": "What ran the work: claude-code, codex, agy or agent-sdk",
+            },
+            "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
             "agent": {"type": "string", "description": "Optional label; it is not an identity"},
             "model": {"type": "string", "description": "Optional model identifier"},
-            "tokens": {"type": "integer", "description": "Optional total tokens consumed"},
-            "cost_usd": {"type": "number", "description": "Optional cost in USD"},
+            "tokens": {
+                "type": "integer",
+                "description": "Total tokens as the dispatcher counted them; prefer `session`",
+            },
+            "cost_usd": {
+                "type": "number",
+                "description": "Cost in USD as the dispatcher counted it; prefer `session`",
+            },
         },
         ["id", "link", "token"],
     ),
@@ -236,6 +259,10 @@ def call(name: str, args: dict) -> tuple[int, str]:
             model=args.get("model"),
             tokens=args.get("tokens"),
             cost_usd=args.get("cost_usd"),
+            handoff=args.get("handoff"),
+            session=args.get("session"),
+            harness=args.get("harness"),
+            effort=args.get("effort"),
         )
     if name == "review_gate":
         return dag.do_review_gate(

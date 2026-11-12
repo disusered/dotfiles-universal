@@ -130,6 +130,22 @@ def snapshot(path: Path) -> dict:
                 "steps": steps,
                 "agent": claims.get(key, {}).get("agent") or receipt.get("agent"),
                 "link": delivery["link"] if (delivery and plan.delivered(key)) else None,
+                "handoff": (
+                    str(plan.root / delivery["handoff"])
+                    if (delivery and delivery.get("handoff") and plan.delivered(key))
+                    else None
+                ),
+                "attempt": dag.attempt_of(claims[key]) if key in claims else None,
+                "waits_on": [p for p in plan.local_preds(key) if not plan.done(p)]
+                + [r[0] for r in plan.remote_preds(key) if not plan.remote_done(r[1], r[2])],
+                "findings": (
+                    [
+                        {"ref": f["ref"], "node": f.get("node"), "summary": f["summary"]}
+                        for f in plan.findings(key)[0]
+                    ]
+                    if node.get("kind") == "gate"
+                    else []
+                ),
                 "receipt": receipt,
                 "pushbacks": [
                     {"by": p["by"], "reason": p["reason"]}
@@ -148,9 +164,23 @@ def snapshot(path: Path) -> dict:
         "gap_covered": sum(1 for g in gaps if g in covered),
     }
     recent = [e for e in plan.events][-15:]
+    sealed = plan.seal()
     return {
         "title": plan.title,
         "owner": plan.owner,
+        "seal": (
+            {
+                "at": sealed.get("at"),
+                "by": sealed.get("by"),
+                "note": sealed.get("note"),
+                "outcomes": sorted((sealed.get("promises") or {}).get("outcomes") or {}),
+                "requirements": len((sealed.get("promises") or {}).get("requirements") or []),
+            }
+            if sealed
+            else None
+        ),
+        "seal_required": plan.seal_required(),
+        "seal_problems": plan.seal_problems(),
         "errors": [],
         "warnings": soft,
         "nodes": nodes,
