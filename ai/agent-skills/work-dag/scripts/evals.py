@@ -491,6 +491,12 @@ def main() -> int:
     parser.add_argument("--max-budget-usd", type=float, default=8.0)
     parser.add_argument("--timeout", type=float, default=1500.0)
     parser.add_argument("--case", action="append", default=[])
+    parser.add_argument(
+        "--prompt",
+        choices=["current", "recorded"],
+        help="for run: build each case's prompt with the engine's current builder (default), or "
+        "replay the text its original review was sent, to compare a prompt change against the past",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument("--no-langfuse", action="store_true")
     args = parser.parse_args()
@@ -521,6 +527,9 @@ def main() -> int:
         config = results[0]["config"] if results else config
     else:
         cases = [c for c in doc["cases"] if not args.case or c["id"] in args.case]
+        if args.prompt:
+            cases = [{**c, "prompt": args.prompt} for c in cases]
+            config["prompt"] = args.prompt
         t0 = time.monotonic()
         with ThreadPoolExecutor(max_workers=len(cases) or 1) as pool:
             results = list(pool.map(lambda c: run_case(c, config, out), cases))
