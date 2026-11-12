@@ -1693,8 +1693,13 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertNotIn("## Delivered", reopened)
         build(p_path, "step-a", self.art_a, "alpha fixed", session=str(session), cost_usd=99.0)
         build(p_path, "step-b", self.art_b, "beta", cost_usd=3.0)
-        dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))
+        # The passing review ran on a subscription: its $0.25 is a list-price estimate, and
+        # nothing was charged.
+        on_subscription = FakeReviewer(raw=lambda kw: run_result(
+            verdict_text(kw["prompt"], "pass"), cost_basis="list-price-estimate-on-subscription"))
+        dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=on_subscription)
         self.assertNotIn("## Open review findings", text())
+        self.assertIn("$0.25 from the review receipt (list-price-estimate-on-subscription)", text())
         build(p_path, "sink-out", p_path.parent / "out.txt", "v1")
         waiting = text().split("## Needs carlos")[1].split("## In progress")[0]
         self.assertIn("Accept or send back **", waiting)
@@ -1703,19 +1708,24 @@ class TestWorkDagV2(unittest.TestCase):
         dag.do_accept(dag.Plan(p_path), "sink-out", shown)
         self.assertIn("Nothing needs carlos right now.", text())
 
-        # The Portal view totals measured spending only. Step A's session stated $0.40 and the
-        # passing review $0.25; the $3 typed for step B is kept apart, and the $99 typed beside
-        # step A's measurement is in neither figure.
+        # The Portal view keeps three kinds of figure apart. Its total holds what a record states
+        # for metered work: step A's $0.40. The review's $0.25 is a subscription estimate, where
+        # nothing was charged. The $3 typed for step B has its own field, and the $99 typed
+        # beside step A's measurement is in none of them.
         out = self.base / "artifact.json"
         code, msg = portal_export.do_export_artifact(dag.Plan(p_path), slug=None, output=out)
         self.assertEqual(code, 0, msg)
         data = json.loads(out.read_text(encoding="utf-8"))["data"]
-        self.assertEqual(data["summary"]["totalCostUsd"], 0.65)
+        self.assertEqual(data["summary"]["totalCostUsd"], 0.4)
+        self.assertEqual(data["summary"]["subscriptionEstimateUsd"], 0.25)
         self.assertEqual(data["summary"]["dispatcherTypedCostUsd"], 3.0)
         receipts = {n["id"]: n["receipt"] for n in data["nodes"]}
         self.assertEqual((receipts["step-a"]["costUsd"], receipts["step-a"]["costBasis"]), (0.4, "measured (sdk-list-price)"))
         self.assertEqual((receipts["step-b"]["costUsd"], receipts["step-b"]["typedCostUsd"]), (None, 3.0))
-        self.assertEqual(receipts["block-gate"]["costBasis"], "from the review receipt")
+        gate = receipts["block-gate"]
+        self.assertEqual((gate["costBasis"], gate["charged"]), ("from the review receipt (list-price-estimate-on-subscription)", False))
+        # The gate's own delivery carries the basis, so no view has to guess it.
+        self.assertEqual(node_events(p_path, "block-gate", "deliver")[-1]["cost_basis"], "list-price-estimate-on-subscription")
 
 
 class TestMeasurement(unittest.TestCase):
@@ -2094,7 +2104,35 @@ class TestMeasurement(unittest.TestCase):
         self.assertEqual(code, 0, msg)
         self.assertEqual(reviewer.calls[0]["harness"], "codex")
         (event,) = [e for e in dag.Plan(self.p_path).history("gate") if e.get("event") == "review"]
+        # This launcher named no model, so the placeholder asked for is all there is to record.
         self.assertEqual((event["harness"], event["model"], event["cost_basis"]), ("codex", "codex-default", "sdk-list-price"))
+
+    def test_a_review_is_recorded_under_the_model_that_ran(self) -> None:
+        write_handoff(self.p_path, "build", "a1")
+        self.log({"event": "claim", "node": "build", "attempt": "a1", "agent": "w", "token_sha256": "x"},
+                 {"event": "deliver", "node": "build", "attempt": "a1", "link": "out.txt", "verify_ok": True,
+                  "handoff": "handoffs/build.a1.md"})
+        data = yaml.safe_load(self.p_path.read_text(encoding="utf-8"))
+        data["nodes"]["build"]["files"] = ["out.txt"]
+        write_yaml(self.p_path, data)
+        dag.clear_plan_cache()
+        # Codex picks its own model. The launcher reads which one from the session's record.
+        measured = FakeReviewer(raw=lambda kw: run_result(
+            verdict_text(kw["prompt"], "pass"), model="gpt-6-astra", total_cost_usd=None, cost_basis="subscription"))
+        code, msg = dag.do_review_gate(dag.Plan(self.p_path), "gate", harness="codex", launcher=measured)
+        self.assertEqual(code, 0, msg)
+        history = dag.Plan(self.p_path).history("gate")
+        (review,) = [e for e in history if e.get("event") == "review"]
+        (delivery,) = [e for e in history if e.get("event") == "deliver"]
+        self.assertEqual((review["model"], review["requested_model"]), ("gpt-6-astra", "codex-default"))
+        self.assertEqual((delivery["model"], delivery["harness"]), ("gpt-6-astra", "codex"))
+        receipt = json.loads(Path(review["receipt"]).read_text(encoding="utf-8"))
+        self.assertEqual((receipt["launcher"]["model"], receipt["terminal"]["model"]), ("gpt-6-astra", "gpt-6-astra"))
+        # Langfuse sees the model that ran, not the placeholder.
+        got = telemetry.project(dag.Plan(self.p_path))
+        trace = next(t for t in got["traces"].values() if t["node"] == "gate")
+        tags = next(a for a in trace["spans"][0]["attributes"] if a["key"] == "langfuse.trace.tags")
+        self.assertIn({"stringValue": "model:gpt-6-astra"}, tags["value"]["arrayValue"]["values"])
         self.assertEqual(dag.REVIEW_DEFAULTS["harness"], "claude-code")
         self.assertGreaterEqual(dag.REVIEW_DEFAULTS["max_budget_usd"], 8.0)
 

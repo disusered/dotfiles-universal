@@ -516,10 +516,14 @@ def build_artifact_dict(plan: "Plan", *, slug: str | None = None) -> dict[str, A
         gap_total = len(gaps)
         gap_covered = sum(1 for g in gaps if g in covered)
 
-    # The total is measured spending only: what a session's own record or a review receipt
-    # states. A figure a dispatcher typed for a delivery with no measurement is kept apart.
+    # Three kinds of figure are kept apart. The total holds costs that a session's own record or
+    # a review receipt states at list price for metered work. A list-price estimate of a
+    # subscription session, where nothing was charged, has its own field. So does a figure a
+    # dispatcher typed for a delivery with no measurement.
     total_cost = 0.0
     has_cost = False
+    estimate_cost = 0.0
+    has_estimate = False
     typed_cost = 0.0
     has_typed = False
     total_rounds = 0
@@ -528,7 +532,10 @@ def build_artifact_dict(plan: "Plan", *, slug: str | None = None) -> dict[str, A
         rec = item.get("receipt") or {}
         total_rounds += int(rec.get("rounds") or 0)
         total_pushbacks += int(rec.get("pushbacks") or 0)
-        if rec.get("costUsd") is not None:
+        if rec.get("costUsd") is not None and rec.get("charged") is False:
+            has_estimate = True
+            estimate_cost += float(rec["costUsd"])
+        elif rec.get("costUsd") is not None:
             has_cost = True
             total_cost += float(rec["costUsd"])
         elif rec.get("typedCostUsd") is not None:
@@ -555,6 +562,8 @@ def build_artifact_dict(plan: "Plan", *, slug: str | None = None) -> dict[str, A
         "gapTotal": gap_total,
         "gapCovered": gap_covered,
     }
+    if has_estimate:
+        summary_obj["subscriptionEstimateUsd"] = round(estimate_cost, 4)
     if has_typed:
         summary_obj["dispatcherTypedCostUsd"] = round(typed_cost, 4)
     if has_composite:

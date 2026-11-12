@@ -416,10 +416,23 @@ def delivery_cost(delivery: dict | None) -> dict[str, Any]:
     session: dict[str, Any] = raw if isinstance(raw, dict) else {}
     measured, typed = number(session.get("cost_usd")), number(delivery.get("cost_usd"))
     if delivery.get("review") and typed is not None:
-        return {**out, "costUsd": typed, "costBasis": "from the review receipt"}
+        # A review's cost keeps the basis its launcher stated: a metered charge and a
+        # list-price estimate of a subscription session, where nothing was charged, differ.
+        basis = delivery.get("cost_basis") or "basis not recorded"
+        return {
+            **out,
+            "costUsd": typed,
+            "costBasis": f"from the review receipt ({basis})",
+            "charged": "subscription" not in basis,
+        }
     if measured is not None:
         basis = session.get("cost_basis") or "basis not stated"
-        return {"costUsd": measured, "costBasis": f"measured ({basis})", "typedCostUsd": typed}
+        return {
+            "costUsd": measured,
+            "costBasis": f"measured ({basis})",
+            "typedCostUsd": typed,
+            "charged": "subscription" not in basis,
+        }
     if typed is not None:
         return {"costUsd": None, "costBasis": "typed by the dispatcher", "typedCostUsd": typed}
     return out
@@ -652,6 +665,19 @@ class Plan:
                 last_claim_agent = str(ag) if ag and ag != "unknown" else None
         return last_claim_agent
 
+    @staticmethod
+    def _with_review_basis(hist: list[dict], delivery: dict | None) -> dict | None:
+        """A gate's delivery with the cost basis its review recorded, for deliveries logged
+        before the basis was copied onto the delivery itself."""
+        if not delivery or not delivery.get("review") or delivery.get("cost_basis"):
+            return delivery
+        review = next(
+            (e for e in hist if e.get("event") == "review" and e.get("review") == delivery.get("review")),
+            None,
+        )
+        basis = (review or {}).get("cost_basis")
+        return {**delivery, "cost_basis": basis} if basis else delivery
+
     def node_receipt(self, key: str) -> dict[str, Any]:
         """Derive execution and verification receipt dynamically from runs.jsonl."""
         hist = self.history(key)
@@ -682,7 +708,7 @@ class Plan:
             "pushbacks": len(pushbacks),
             "model": ref.get("model") if ref else None,
             "tokens": ref.get("tokens") if ref else None,
-            **delivery_cost(ref),
+            **delivery_cost(self._with_review_basis(hist, ref)),
             "deliveredAt": latest.get("at") if latest else None,
             "handoff": latest.get("handoff") if latest else None,
             "harness": ref.get("harness") if ref else None,
@@ -2864,6 +2890,13 @@ def do_review_gate(
             )
             if isinstance((v := usage.get(name)), int)
         )
+        cost_basis = meta.get("cost_basis") or (
+            "sdk-list-price" if isinstance(cost, (int, float)) else "not-stated"
+        )
+        # The model that actually ran, when the launcher could tell. Codex chooses its own
+        # model, so the name asked for is only a placeholder there.
+        requested_model = settings["model"]
+        used_model = meta.get("model") if isinstance(meta.get("model"), str) and meta.get("model") else requested_model
         receipts.mkdir(exist_ok=True)
         (receipts / f"{review_id}.md").write_text(text + "\n", encoding="utf-8")
         receipt = {
@@ -2880,11 +2913,19 @@ def do_review_gate(
             "started_at": started.isoformat(timespec="seconds"),
             "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "repo_rev": git_head_rev(root),
-            "launcher": {**settings, "tools": run.get("tools"), "credential_ref": run.get("credential_ref")},
+            "launcher": {
+                **settings,
+                "model": used_model,
+                "requested_model": requested_model,
+                "tools": run.get("tools"),
+                "credential_ref": run.get("credential_ref"),
+            },
             "terminal": {
                 **{
                     name: meta.get(name)
                     for name in (
+                        "model",
+                        "cost_basis",
                         "subtype",
                         "is_error",
                         "stop_reason",
@@ -2934,13 +2975,13 @@ def do_review_gate(
                 "uncovered": uncovered,
                 "receipt": str(receipt_path),
                 "receipt_sha256": sha256_file(receipt_path),
-                "model": settings["model"],
+                "model": used_model,
+                "requested_model": requested_model,
                 "harness": settings["harness"],
                 "effort": settings["effort"],
                 "session_id": meta.get("session_id"),
                 "cost_usd": cost if isinstance(cost, (int, float)) else None,
-                "cost_basis": meta.get("cost_basis")
-                or ("sdk-list-price" if isinstance(cost, (int, float)) else "not-stated"),
+                "cost_basis": cost_basis,
                 "usage": {
                     name: usage[name]
                     for name in (
@@ -2969,12 +3010,15 @@ def do_review_gate(
                 "repo_rev": git_head_rev(root),
                 "verify_ok": True,
                 "verify_ms": verify_ms,
-                "model": settings["model"],
+                "model": used_model,
+                "harness": settings["harness"],
+                "effort": settings["effort"],
             }
             if used:
                 ev["tokens"] = used
             if isinstance(cost, (int, float)):
                 ev["cost_usd"] = float(cost)
+                ev["cost_basis"] = cost_basis
             log_event(root, ev, refresh_dashboard=False)
         elif claim_live:
             log_event(
