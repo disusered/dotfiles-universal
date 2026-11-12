@@ -1647,7 +1647,8 @@ def render_current(state: dict, path: Path) -> str:
     if findings:
         out.append("## Open review findings")
         out += [
-            f"- `{f['ref']}` on {f['node'] or 'the whole block'} (gate `{n['id']}`): {f['summary']}"
+            f"- `{f['ref']}` [{f.get('severity') or 'important'}] on {f['node'] or 'the whole block'} "
+            f"(gate `{n['id']}`): {f['summary']}"
             for n, f in findings
         ]
         out += [
@@ -1657,14 +1658,6 @@ def render_current(state: dict, path: Path) -> str:
             f"review rounds; at the limit it comes to {owner} with what is still open.",
             "",
         ]
-    noted = [(n, note) for n in nodes for note in n.get("notes") or []]
-    if noted:
-        out.append("## Reviewer notes, not holding any gate")
-        out += [
-            f"- {note.get('severity')}, {note.get('node') or 'the block'} (gate `{n['id']}`): {note.get('summary')}"
-            for n, note in noted
-        ]
-        out.append("")
     working = [n for n in nodes if n["state"] == "claimed"]
     out.append("## In progress")
     out += [f"- {label(n)}: attempt `{n.get('attempt')}` by {n.get('agent') or 'unknown'}" for n in working]
@@ -2675,6 +2668,8 @@ def parse_verdict(
         return None, f"verdict must be 'pass' or 'findings', not {verdict!r}"
     if not isinstance(findings, list):
         return None, "findings must be a list"
+    if verdict == "pass" and findings:
+        return None, "a pass verdict cannot carry findings"
     if verdict == "findings" and not findings:
         return None, "a findings verdict needs at least one finding"
     clean: list[dict[str, Any]] = []
@@ -2689,8 +2684,9 @@ def parse_verdict(
         node = item.get("node")
         if node is not None and node not in reviewable:
             return None, f"finding {fid} names {node!r}, which is not a node under review"
-        # A finding with no severity is important: that is what every finding meant before
-        # severities existed, and the safe reading of a reviewer that left it out.
+        # The severity is a label for whoever answers the finding. It does not decide whether
+        # the finding holds the gate: every finding does, until it is answered. One with no
+        # severity is important, which is what every finding meant before the label existed.
         severity = str(item.get("severity") or "important").strip().lower()
         if severity not in SEVERITIES:
             return None, f"finding {fid} has severity {severity!r}; use one of {', '.join(SEVERITIES)}"
@@ -2704,20 +2700,7 @@ def parse_verdict(
     unverified = doc.get("not_established") or []
     if not isinstance(unverified, list) or not all(isinstance(x, str) for x in unverified):
         return None, "not_established must be a list of strings"
-    # Only an important finding holds a gate open. A reviewer that writes "findings" over nits
-    # alone has passed the work, and the engine reads it so. One that writes "pass" beside an
-    # important finding has said two things at once, and that is no verdict.
-    blocking = [f for f in clean if f["severity"] == "important"]
-    notes = [f for f in clean if f["severity"] != "important"]
-    if verdict == "pass" and blocking:
-        return None, "a pass verdict cannot carry an important finding"
-    return {
-        "verdict": "findings" if blocking else "pass",
-        "stated_verdict": verdict,
-        "findings": blocking,
-        "notes": notes,
-        "not_established": unverified,
-    }, None
+    return {"verdict": verdict, "findings": clean, "not_established": unverified}, None
 
 
 def build_review_prompt(
@@ -2828,9 +2811,10 @@ def build_review_prompt(
             out.append("No reviewed file changed since the last review; only a handoff or a criterion did.")
     if round_no >= round_cap:
         out.append(
-            f"This is the last round before the gate goes to {plan.owner}. If the same kind of "
-            "defect keeps appearing round after round, say so in one finding about the approach, "
-            "with node null, instead of reporting one more instance."
+            f"This is the last round before the gate goes to {plan.owner}. If findings remain, ask "
+            "the builder to step back and reconsider the approach: say in one finding, with node "
+            "null, what about the approach keeps producing defects, instead of reporting one "
+            "more instance."
         )
     out += [
         "",
@@ -2848,13 +2832,16 @@ def build_review_prompt(
         "(the same omission in several views, the same placeholder in several records), search "
         "for the other instances and name them all in one finding, so that one repair covers them.",
         "",
-        "Give every finding a severity:",
-        "- `important`: a stated criterion is not met, or the work would fail or mislead in use. "
-        "Only these keep the gate open.",
-        "- `nit`: true, and it does not change whether a criterion is met: wording, naming, style, "
-        "a further test for behaviour that is already shown to work.",
-        "- `pre-existing`: a real defect in work this block did not change. It is recorded for "
-        "the plan and is not held against this block.",
+        "Every finding you raise holds this gate until it is answered: repaired, or closed by "
+        f"{plan.owner} with a reason. So raise what is real and would matter to someone using or "
+        "building on this work. Leave out anything that is only about style, wording, "
+        "diagnostics or cleanup.",
+        "",
+        "Tag each finding, so whoever answers it knows what kind it is:",
+        "- `important`: a stated criterion is not met, or the work would fail or mislead in use.",
+        "- `nit`: real and small; it does not change whether a criterion is met.",
+        "- `pre-existing`: a real defect in work this block did not change. The tag says it is "
+        "not this builder's doing.",
         "",
         "## Verdict",
         "End your reply with one fenced json block of this shape, and nothing after it:",
@@ -2880,9 +2867,7 @@ def build_review_prompt(
         ),
         "```",
         "",
-        "The gate passes when no finding is `important`. Nits and pre-existing defects go in "
-        "`findings` with that severity: they are recorded and shown to the owner, and they do not "
-        "hold the gate. `findings` requires at least one finding.",
+        "`pass` requires an empty findings list. `findings` requires at least one finding.",
     ]
     return "\n".join(out)
 
@@ -2927,15 +2912,6 @@ def changed_since(previous: dict[str, str] | None, current: dict[str, str]) -> l
         return None
     paths = sorted(set(previous) | set(current))
     return [p for p in paths if previous.get(p) != current.get(p)]
-
-
-def note_lines(notes: list[dict]) -> list[str]:
-    """A review's nits and pre-existing defects, for whoever reads its result."""
-    if not notes:
-        return []
-    return ["recorded, not holding the gate:"] + [
-        f"- {n['severity']}, {n.get('node') or 'the block'}: {n['summary']}" for n in notes
-    ]
 
 
 def review_limit_message(plan: Plan, key: str) -> str:
@@ -3167,8 +3143,6 @@ def do_review_gate(
             outcome, reason = verdict["verdict"], ""
         per, block = work_digests(manifest)
         findings = verdict["findings"] if verdict and outcome == "findings" else []
-        # Nits and pre-existing defects: recorded and shown to the owner, never holding the gate.
-        notes = verdict["notes"] if verdict and outcome in {"pass", "findings"} else []
         closes = [f["ref"] for f in open_before] if outcome == "pass" else []
         cost = meta.get("total_cost_usd")
         usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
@@ -3246,7 +3220,6 @@ def do_review_gate(
             "round_cap": allowed_rounds,
             "changed_since_last_review": changed_files,
             "file_index": files_now,
-            "notes": notes,
             "closes": closes,
             "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             "prompt": prompt,
@@ -3268,7 +3241,6 @@ def do_review_gate(
                 "work": per,
                 "block_work": block,
                 "findings": findings,
-                "notes": notes,
                 "round": round_no,
                 "round_cap": allowed_rounds,
                 "closes": closes,
@@ -3348,7 +3320,6 @@ def do_review_gate(
             )
         if verdict and verdict["not_established"]:
             lines.append(f"not established by the reviewer: {'; '.join(verdict['not_established'])}")
-        lines += note_lines(notes)
         if done.is_sink(key):
             lines.append(f"waiting for {done.owner}'s acceptance")
         lines += [f"now ready: {describe(done, s)}" for s in done.successors()[key] if done.ready(s)]
@@ -3356,14 +3327,18 @@ def do_review_gate(
     if outcome == "findings":
         lines = [
             f"{key}: review {review_id} (round {round_no} of {allowed_rounds}) reported "
-            f"{len(findings)} important finding(s); the gate stays open"
+            f"{len(findings)} finding(s); the gate stays open"
         ]
         lines += [
-            f"- {review_id}#{f['id']} on {f['node'] or 'the block'}: {f['summary']} "
+            f"- {review_id}#{f['id']} [{f.get('severity', 'important')}] on "
+            f"{f['node'] or 'the block'}: {f['summary']} "
             f"(criterion: {f['criterion']}; evidence: {f['evidence']})"
             for f in findings
         ]
-        lines += note_lines(notes)
+        lines.append(
+            "Every finding holds the gate until it is answered, whatever its tag: repaired, or "
+            f"closed by {plan.owner} with a reason."
+        )
         lines.append(
             "A reviewer's finding stays open until its work changes and a later review does not "
             f"raise it again. One from {plan.owner}'s send-back, or from work reopened downstream, "

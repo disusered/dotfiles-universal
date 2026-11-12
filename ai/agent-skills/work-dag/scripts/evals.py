@@ -6,10 +6,15 @@ passes. A reviewer that passes broken work, or that invents defects in sound wor
 gate worthless, so it is measured before its verdicts are trusted and before its settings are
 changed to save cost.
 
-A case is a frozen review: the exact prompt a real review received, the exact bytes it
-inspected, and what a correct verdict is. `run` replays every case under one configuration
-(harness, model, effort), scores each result with deterministic rules, and keeps the raw
-output. `compare` puts runs side by side.
+A case is a frozen review: the inputs a real review was given, the exact bytes it inspected,
+and what a correct verdict is. `run` reviews every case under one configuration (harness,
+model, effort) with the engine's current reviewer prompt, scores each result with deterministic
+rules, and keeps the raw output. `compare` puts runs side by side.
+
+Rescore the reviewer whenever its prompt, tools or model change: a run made before a change
+describes the reviewer as it was. That rule, and the practice of turning every escaped defect
+into a case, come from Anthropic's "How the Claude Code team does code review"
+(https://claude.dev/blog/solving-code-review-at-anthropic/).
 
 Scores (per case)
   eval_completed          BOOLEAN  the session ended and returned a well-formed verdict
@@ -27,7 +32,10 @@ Cases file (YAML)
   description: <what is being judged>
   cases:
     - id: <slug>
-      receipt: <path to a work-dag review receipt whose `prompt` is replayed>
+      receipt: <path to a work-dag review receipt; its recorded inputs are what is reviewed>
+      earlier_findings: <optional receipt whose findings were open when this review ran>
+      round: <optional review round this case stands for; 2 when earlier_findings is given>
+      prompt: recorded   # optional: replay the receipt's own prompt text, not the current one
       rewrite: [{from: <text in the prompt>, to: <replacement>}]   # point paths at the fixture
       fixtures: [{path: <dir or file>, sha256_prefix: <the engine's fingerprint, 12 hex>}]
       add_dirs: [<directories the reviewer may read>]
@@ -59,6 +67,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import yaml
@@ -81,6 +90,8 @@ def load_cases(path: Path) -> dict[str, Any]:
 
     for case in doc["cases"]:
         case["receipt"] = resolved(case["receipt"])
+        if case.get("earlier_findings"):
+            case["earlier_findings"] = resolved(case["earlier_findings"])
         case["cwd"] = resolved(case.get("cwd") or ".")
         case["add_dirs"] = [resolved(d) for d in case.get("add_dirs") or []]
         for fixture in case.get("fixtures") or []:
@@ -103,12 +114,43 @@ def fixture_problems(case: dict[str, Any]) -> list[str]:
 
 
 def case_prompt(case: dict[str, Any], review_id: str) -> tuple[str, str, list[str]]:
-    """(prompt, system prompt, reviewable node ids) for a replay of the case's review."""
+    """(prompt, system prompt, reviewable node ids) for a review of the case's frozen inputs.
+
+    By default the prompt is built now, by the engine's own prompt builder, from the inputs the
+    original review's receipt recorded. That is what makes a rerun a rescoring of the reviewer
+    as it is today: a changed prompt changes what is evaluated. `prompt: recorded` on a case
+    replays the text the original review was sent instead, for comparing against the past.
+    """
     receipt = json.loads(Path(case["receipt"]).read_text(encoding="utf-8"))
-    prompt = receipt["prompt"].replace(receipt["review"], review_id)
-    for rule in case.get("rewrite") or []:
-        prompt = prompt.replace(rule["from"], rule["to"])
+
+    def rewritten(text: str) -> str:
+        for rule in case.get("rewrite") or []:
+            text = text.replace(rule["from"], rule["to"])
+        return text
+
     reviewable = [n["node"] for n in receipt["inputs"]["work"]]
+    if case.get("prompt") == "recorded":
+        return rewritten(receipt["prompt"].replace(receipt["review"], review_id)), dag.REVIEW_SYSTEM_PROMPT, reviewable
+    manifest = json.loads(rewritten(json.dumps(receipt["inputs"])))
+    open_findings: list[dict[str, Any]] = []
+    if case.get("earlier_findings"):
+        earlier = json.loads(Path(case["earlier_findings"]).read_text(encoding="utf-8"))
+        open_findings = [
+            {**f, "ref": f"{earlier['review']}#{f['id']}"} for f in (earlier.get("verdict") or {}).get("findings") or []
+        ]
+    round_no = int(case.get("round") or (2 if open_findings else 1))
+    plan = SimpleNamespace(path=Path(str(manifest.get("plan"))), owner=str(case.get("owner") or "the owner"))
+    prompt = dag.build_review_prompt(
+        plan,  # type: ignore[arg-type]
+        manifest["gate"]["node"],
+        manifest,
+        review_id,
+        open_findings,
+        [],
+        round_no=round_no,
+        round_cap=dag.REVIEW_ROUND_CAP,
+        changed=[] if round_no <= 1 else None,
+    )
     return prompt, dag.REVIEW_SYSTEM_PROMPT, reviewable
 
 

@@ -125,10 +125,6 @@ def snapshot(path: Path) -> dict:
                     "cmd": f'{cli} allow-reviews {key} --rounds 1 --note "<your words>"',
                 },
             ]
-        last_review = next(
-            (e for e in reversed(plan.history(key)) if e.get("event") == "review" and e.get("outcome") in {"pass", "findings"}),
-            None,
-        ) if is_gate else None
         receipt = plan.node_receipt(key)
         nodes.append(
             {
@@ -161,15 +157,16 @@ def snapshot(path: Path) -> dict:
                 "review_rounds": used_rounds,
                 "review_cap": allowed_rounds,
                 "at_review_limit": at_limit,
-                "notes": [
-                    {"severity": n.get("severity"), "node": n.get("node"), "summary": n.get("summary")}
-                    for n in (last_review or {}).get("notes") or []
-                ],
                 "waits_on": [p for p in plan.local_preds(key) if not plan.done(p)]
                 + [r[0] for r in plan.remote_preds(key) if not plan.remote_done(r[1], r[2])],
                 "findings": (
                     [
-                        {"ref": f["ref"], "node": f.get("node"), "summary": f["summary"]}
+                        {
+                            "ref": f["ref"],
+                            "node": f.get("node"),
+                            "summary": f["summary"],
+                            "severity": f.get("severity") or "important",
+                        }
                         for f in plan.findings(key)[0]
                     ]
                     if node.get("kind") == "gate"

@@ -239,7 +239,7 @@ class TestWorkDagV2(unittest.TestCase):
         # A launched review reports a finding: the gate stays open and its claim ends.
         code, msg = self.review(p_path, FakeReviewer("findings", (finding("F1", "step-a"),)))
         self.assertEqual(code, 1)
-        self.assertIn("(round 1 of 3) reported 1 important finding(s)", msg)
+        self.assertIn("(round 1 of 3) reported 1 finding(s)", msg)
         self.assertIn("2 round(s) remain before the gate goes to carlos", msg)
         plan = dag.Plan(p_path)
         self.assertEqual(plan.state("block-gate"), "ready")
@@ -1567,46 +1567,60 @@ class TestWorkDagV2(unittest.TestCase):
         dag.clear_plan_cache()
         self.assertEqual(dag.Plan(p_path).review_cap("block-gate"), 1)
 
-    def test_only_important_findings_hold_a_gate(self) -> None:
+    def test_every_finding_holds_the_gate_whatever_its_tag(self) -> None:
         p_path = self.built_block()
 
         def sev(fid: str, severity: str, node: str | None = "step-a") -> dict:
             return {**finding(fid, node, f"{fid} {severity}"), "severity": severity}
 
-        # An important finding holds the gate; the nit beside it is recorded and does not.
-        mixed = FakeReviewer("findings", (sev("F1", "important"), sev("N1", "nit")))
-        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=mixed)
+        # A reviewer cannot pass a gate by calling a defect small. A nit and a pre-existing
+        # defect hold the gate exactly as an important finding does, until each is answered.
+        minor = FakeReviewer("findings", (sev("N1", "nit"), sev("P1", "pre-existing", None)))
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=minor)
         self.assertEqual(code, 1, msg)
-        self.assertIn("reported 1 important finding(s)", msg)
-        self.assertIn("recorded, not holding the gate:\n- nit, step-a: N1 nit", msg)
-        self.assertEqual([f["id"] for f in dag.Plan(p_path).findings("block-gate")[0]], ["F1"])
-        (event,) = node_events(p_path, "block-gate", "review")
-        self.assertEqual([n["id"] for n in event["notes"]], ["N1"])
-        prompt = mixed.calls[0]["prompt"]
-        for text in ("`important`:", "`nit`:", "`pre-existing`:", "Report a defect as its class", "do not repeat one that is repaired"):
-            self.assertIn(text, prompt)
+        self.assertIn("reported 2 finding(s); the gate stays open", msg)
+        self.assertIn("#N1 [nit] on step-a", msg)
+        self.assertIn("#P1 [pre-existing] on the block", msg)
+        self.assertIn("Every finding holds the gate until it is answered, whatever its tag", msg)
+        self.assertEqual(dag.Plan(p_path).state("block-gate"), "ready")
+        self.assertEqual(node_events(p_path, "block-gate", "deliver"), [])
+        open_ = dag.Plan(p_path).findings("block-gate")[0]
+        self.assertEqual({f["id"]: f["severity"] for f in open_}, {"N1": "nit", "P1": "pre-existing"})
 
-        self.assertEqual(dag.do_pushback(dag.Plan(p_path), "step-a", "block-gate", "F1")[0], 0)
+        # The tag is a label for whoever answers: it is shown, and it tells the reviewer what to
+        # leave out. It is never a way through.
+        prompt = minor.calls[0]["prompt"]
+        for text in (
+            "Every finding you raise holds this gate until it is answered",
+            "Leave out anything that is only about style, wording, diagnostics or cleanup",
+            "`important`:", "`nit`:", "`pre-existing`:",
+            "Report a defect as its class", "do not repeat one that is repaired",
+        ):
+            self.assertIn(text, prompt)
+        dag.do_status(dag.Plan(p_path))
+        listed = (p_path.parent / "current.md").read_text(encoding="utf-8").split("## Open review findings")[1]
+        self.assertIn("#N1` [nit] on step-a", listed)
+        self.assertIn("#P1` [pre-existing] on the whole block", listed)
+
+        # Answering: the nit is repaired; the owner closes the pre-existing one with a reason.
+        self.assertEqual(dag.do_pushback(dag.Plan(p_path), "step-a", "block-gate", "N1")[0], 0)
         build(p_path, "step-a", self.art_a, "alpha repaired")
         build(p_path, "step-b", self.art_b, "beta")
-
-        # A reviewer that writes "findings" over a nit and a pre-existing defect has passed the
-        # work. The gate is delivered, and both stay on the record for the owner.
-        minor = FakeReviewer("findings", (sev("N2", "nit"), sev("P1", "pre-existing", None)))
-        code, msg = dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=minor)
+        evidence = p_path.parent / "tracked.md"
+        evidence.write_text("tracked as its own node", encoding="utf-8")
+        code, msg = dag.do_resolve_finding(dag.Plan(p_path), "block-gate", "P1", "invalid", str(evidence), "not this block's doing; tracked")
         self.assertEqual(code, 0, msg)
-        self.assertIn("- pre-existing, the block: P1 pre-existing", msg)
-        self.assertEqual(dag.Plan(p_path).findings("block-gate"), ([], []))
-        self.assertEqual(dag.Plan(p_path).state("block-gate"), "done")
-        dag.do_status(dag.Plan(p_path))
-        notes = (p_path.parent / "current.md").read_text(encoding="utf-8").split("## Reviewer notes, not holding any gate")[1]
-        self.assertIn("- nit, step-a (gate `block-gate`): N2 nit", notes)
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))[0], 0)
 
+        # A pass that carries a finding, of any tag, says two things at once: no verdict.
+        parsed, why = dag.parse_verdict(verdict_text("# Gate review `r-1`", "pass", (sev("N9", "nit"),)), "r-1", ["step-a"])
+        self.assertIsNone(parsed)
+        self.assertIn("a pass verdict cannot carry findings", why)
         # A severity the engine does not know is not a verdict.
         parsed, why = dag.parse_verdict(verdict_text("# Gate review `r-1`", "findings", (sev("X1", "catastrophic"),)), "r-1", ["step-a"])
         self.assertIsNone(parsed)
         self.assertIn("severity 'catastrophic'", why)
-        # A finding with no severity is important, as every finding was before severities.
+        # A finding with no severity is important, as every finding was before the tag existed.
         parsed, _ = dag.parse_verdict(verdict_text("# Gate review `r-1`", "findings", (finding("F9", "step-a"),)), "r-1", ["step-a"])
         self.assertEqual((parsed["verdict"], parsed["findings"][0]["severity"]), ("findings", "important"))
 
@@ -2267,6 +2281,7 @@ class TestMeasurement(unittest.TestCase):
         digest = dag.fingerprint(str(fixture), self.base)["sha256"]
         write_yaml(cases, {"dataset": "d", "cases": [{
             "id": "c1", "receipt": "receipt.json", "cwd": "fixture", "add_dirs": ["fixture"],
+            "prompt": "recorded",
             "rewrite": [{"from": "/live/work", "to": "fixture", "to_path": True}],
             "fixtures": [{"path": "fixture", "sha256_prefix": digest[:12]}],
             "expect": {"verdict": "pass", "findings": []},
@@ -2415,6 +2430,55 @@ class TestMeasurement(unittest.TestCase):
         (event,) = [e for e in dag.Plan(self.p_path).history("gate") if e.get("event") == "review"]
         # This launcher named no model, so the placeholder asked for is all there is to record.
         self.assertEqual((event["harness"], event["model"], event["cost_basis"]), ("codex", "codex-default", "sdk-list-price"))
+
+    def test_an_evaluation_reviews_with_the_engines_current_prompt(self) -> None:
+        # A real receipt: the engine reviews a block and records what the reviewer was given.
+        write_handoff(self.p_path, "build", "a1")
+        self.log({"event": "claim", "node": "build", "attempt": "a1", "agent": "w", "token_sha256": "x"},
+                 {"event": "deliver", "node": "build", "attempt": "a1", "link": "out.txt", "verify_ok": True,
+                  "handoff": "handoffs/build.a1.md"})
+        data = yaml.safe_load(self.p_path.read_text(encoding="utf-8"))
+        data["nodes"]["build"]["files"] = ["out.txt"]
+        write_yaml(self.p_path, data)
+        dag.clear_plan_cache()
+        found = FakeReviewer("findings", (finding("F1", "build", "the output is wrong"),))
+        dag.do_review_gate(dag.Plan(self.p_path), "gate", launcher=found)
+        receipt = next(e for e in dag.Plan(self.p_path).history("gate") if e.get("event") == "review")["receipt"]
+
+        fixture = self.base / "frozen"
+        cases = self.base / "cases.yaml"
+        write_yaml(cases, {"dataset": "d", "cases": [
+            {"id": "first", "receipt": receipt, "cwd": "frozen",
+             "rewrite": [{"from": str(self.plan_dir), "to": "frozen", "to_path": True}],
+             "expect": {"verdict": "findings", "findings": []}},
+            {"id": "second", "receipt": receipt, "earlier_findings": receipt, "cwd": "frozen",
+             "rewrite": [{"from": str(self.plan_dir), "to": "frozen", "to_path": True}],
+             "expect": {"verdict": "pass", "findings": []}},
+        ]})
+        first, second = evals.load_cases(cases)["cases"]
+
+        # The prompt is built now, by the engine, from the recorded inputs: it carries today's
+        # rules, and points at the fixture, not at the live folder.
+        prompt, _, reviewable = evals.case_prompt(first, "eval-first-1")
+        self.assertEqual(reviewable, ["build"])
+        self.assertEqual(prompt, dag.build_review_prompt(
+            mock.Mock(path=fixture / "plan.yaml", owner="the owner"), "gate",
+            json.loads(json.dumps(json.loads(Path(receipt).read_text())["inputs"]).replace(str(self.plan_dir), str(fixture))),
+            "eval-first-1", [], [], round_no=1, round_cap=dag.REVIEW_ROUND_CAP, changed=[],
+        ))
+        for text in ("# Gate review `eval-first-1`", "## Round 1 of 3", "Every finding you raise holds this gate",
+                     "Report a defect as its class", f"{fixture}/out.txt"):
+            self.assertIn(text, prompt)
+        self.assertNotIn(str(self.plan_dir), prompt)
+        # A case that stands for a later round shows the findings that were open then.
+        later, _, _ = evals.case_prompt(second, "eval-second-1")
+        self.assertIn("## Round 2 of 3", later)
+        self.assertIn("## Earlier findings on this gate", later)
+        self.assertIn("the output is wrong", later)
+        # The recorded text can still be replayed, to compare against the past.
+        recorded, _, _ = evals.case_prompt({**first, "prompt": "recorded"}, "eval-first-2")
+        self.assertIn("# Gate review `eval-first-2`", recorded)
+        self.assertIn(f"{fixture}/out.txt", recorded)
 
     def test_a_review_is_recorded_under_the_model_that_ran(self) -> None:
         write_handoff(self.p_path, "build", "a1")
