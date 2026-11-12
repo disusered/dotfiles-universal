@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""Live dashboard for a work DAG, plus a desktop notification when something is your turn.
+"""Live dashboard for a work DAG v2, plus a desktop notification when something is your turn.
 
 Usage: dashboard.py <plan.yaml> [--port 8765] [--host 127.0.0.1] [--interval 5]
-
-Serves a page at http://<host>:<port>/ that redraws from the plan and runs.jsonl every few
-seconds. "Your turn" means a node owned by a person is ready, or an outcome is delivered and
-waiting for acceptance; each new one also raises a notify-send notification.
 """
 
 from __future__ import annotations
@@ -13,6 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,17 +23,53 @@ import dag  # noqa: E402
 
 PAGE_PATH = Path(__file__).resolve().parent / "dashboard.html"
 
-
 _VERIFY_CACHE: dict[tuple[str, str, str, str], bool] = {}
+
+
+def owner_steps(
+    cli: str, key: str, state: str, who: str, delivery: dict | None, claim: dict | None
+) -> list[dict]:
+    """The commands a person runs for a node that is their turn, exactly as dag.py accepts them.
+
+    They are built here, not in the page, so the suite can run them against the engine.
+    """
+    deliver = f"{cli} deliver {key} --link <path or URL> --token <token printed by claim>"
+    if state == "review":
+        shown = dag.attempt_of(delivery or {})
+        return [
+            {"label": "Accept", "cmd": f"{cli} accept {key} --attempt {shown}"},
+            {
+                "label": "Send back",
+                "cmd": f'{cli} send-back {key} --attempt {shown} --reason "<what is wrong>"',
+            },
+        ]
+    if state == "claimed":
+        return [
+            {"label": "When done", "cmd": deliver},
+            {
+                "label": "If the token is lost, release and claim again",
+                "cmd": f"{cli} release {key} --attempt {dag.attempt_of(claim or {})}",
+            },
+        ]
+    return [
+        {
+            "label": "First claim it (prints a one-time token)",
+            "cmd": f"{cli} claim {key} --agent {shlex.quote(who)}",
+        },
+        {"label": "When done", "cmd": deliver},
+    ]
 
 
 def snapshot(path: Path) -> dict:
     importlib.reload(dag)
+    dag.clear_plan_cache()
     plan = dag.Plan(path)
     hard = plan.structural()
     if hard:
         return {"title": plan.title, "errors": hard, "nodes": []}
     for key, node in plan.nodes.items():
+        if node.get("kind") == "subplan":
+            continue
         delivery = plan.latest_delivery(key)
         if delivery:
             cache_key = (
@@ -54,27 +87,56 @@ def snapshot(path: Path) -> dict:
     claims = plan.claims()
     depth: dict[str, int] = {}
     for key in plan.topo():
-        preds = plan.nodes[key]["after"]
+        preds = [p for p in plan.local_preds(key) if p in depth]
         depth[key] = 1 + max((depth[p] for p in preds), default=-1)
+    cli = f"python3 {shlex.quote(str(Path(dag.__file__).resolve()))} {shlex.quote(str(plan.path))}"
     nodes = []
     for key in plan.topo():
         node = plan.nodes[key]
         delivery = plan.latest_delivery(key)
         state = plan.state(key)
+        sink = not succ[key]
         person = node.get("kind") in {"input", "decision"} and node.get("owner")
-        your_turn = (state == "ready" and bool(person)) or state == "review"
-        nodes.append({
-            "id": key, "title": node["title"], "kind": node["kind"],
-            "owner": node.get("owner"), "done_when": node["done_when"],
-            "brief": node.get("brief"), "verify": node.get("verify"),
-            "files": node.get("files") or [], "implements": node.get("implements") or [],
-            "after": node["after"], "sink": not succ[key], "depth": depth[key],
-            "state": state, "your_turn": your_turn,
-            "agent": claims.get(key, {}).get("agent"),
-            "link": delivery["link"] if delivery else None,
-            "pushbacks": [{"by": p["by"], "reason": p["reason"]}
-                          for p in plan.pushbacks_since_delivery(key)],
-        })
+        # A person-owned node stays the person's turn while they hold its claim: delivery
+        # needs that claim's token.
+        your_turn = (state in {"ready", "claimed"} and bool(person)) or (
+            sink and node.get("kind") != "subplan" and state == "review"
+        )
+        steps = (
+            owner_steps(cli, key, state, str(person or plan.owner), delivery, claims.get(key))
+            if your_turn
+            else []
+        )
+        receipt = plan.node_receipt(key)
+        nodes.append(
+            {
+                "id": key,
+                "title": node["title"],
+                "kind": node["kind"],
+                "owner": node.get("owner"),
+                "done_when": node["done_when"],
+                "brief": node.get("brief"),
+                "verify": node.get("verify"),
+                "files": node.get("files") or [],
+                "implements": node.get("implements") or [],
+                "contracts": node.get("contracts") or [],
+                "subplan": node.get("subplan"),
+                "after": plan.local_preds(key),
+                "remote_after": [r[0] for r in plan.remote_preds(key)],
+                "sink": sink,
+                "depth": depth[key],
+                "state": state,
+                "your_turn": your_turn,
+                "steps": steps,
+                "agent": claims.get(key, {}).get("agent") or receipt.get("agent"),
+                "link": delivery["link"] if (delivery and plan.delivered(key)) else None,
+                "receipt": receipt,
+                "pushbacks": [
+                    {"by": p["by"], "reason": p["reason"]}
+                    for p in plan.pushbacks_since_delivery(key)
+                ],
+            }
+        )
     paths = {k: plan.critical_path(k) for k in plan.nodes if not succ[k]}
     reqs = plan.spec_requirements()
     gaps = plan.pair_gaps()
@@ -86,11 +148,18 @@ def snapshot(path: Path) -> dict:
         "gap_covered": sum(1 for g in gaps if g in covered),
     }
     recent = [e for e in plan.events][-15:]
-    cli = f"python3 {Path(dag.__file__).resolve()} {plan.path}"
-    return {"title": plan.title, "owner": plan.owner, "errors": [], "warnings": soft,
-            "nodes": nodes, "cli": cli, "coverage": coverage,
-            "critical": paths, "recent": list(reversed(recent)),
-            "updated": time.strftime("%H:%M:%S")}
+    return {
+        "title": plan.title,
+        "owner": plan.owner,
+        "errors": [],
+        "warnings": soft,
+        "nodes": nodes,
+        "cli": cli,
+        "coverage": coverage,
+        "critical": paths,
+        "recent": list(reversed(recent)),
+        "updated": time.strftime("%H:%M:%S"),
+    }
 
 
 class State:
@@ -107,7 +176,7 @@ class State:
             try:
                 data = snapshot(self.path)
                 dag.write_static_dashboard(self.path, data)
-            except Exception as exc:  # keep serving the last good state
+            except Exception as exc:
                 data = {**self.data, "errors": [f"{type(exc).__name__}: {exc}"]}
             with self.lock:
                 self.data = data
@@ -126,8 +195,16 @@ class State:
         for key in sorted(new):
             node = by_id[key]
             verb = "Accept" if node["state"] == "review" else "Your turn"
-            subprocess.run(["notify-send", "-a", "work-dag", f"{verb}: {node['title']}",
-                            node["link"] or node["done_when"]], check=False)
+            subprocess.run(
+                [
+                    "notify-send",
+                    "-a",
+                    "work-dag",
+                    f"{verb}: {node['title']}",
+                    node["link"] or node["done_when"],
+                ],
+                check=False,
+            )
 
 
 def make_handler(state: State):
@@ -138,7 +215,7 @@ def make_handler(state: State):
                     body = json.dumps(state.data, ensure_ascii=False).encode()
                 kind = "application/json"
             elif self.path in {"/", "/index.html"}:
-                body = PAGE_PATH.read_text().encode()
+                body = PAGE_PATH.read_text(encoding="utf-8").encode()
                 kind = "text/html; charset=utf-8"
             else:
                 self.send_error(404)
@@ -150,15 +227,16 @@ def make_handler(state: State):
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, format, *args):  # noqa: A002 - quiet the access log
+        def log_message(self, format, *args):  # noqa: A002
             pass
 
     return Handler
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("plan", type=Path)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)

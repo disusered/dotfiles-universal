@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Work DAG: plan.yaml holds the work and its order; nothing about state is stored there.
+"""Work DAG v2: plan.yaml holds the work and its order; nothing about state is stored there.
 
 What happens to the work is an append-only event log, runs.jsonl, next to the plan:
-claims, deliveries (with a link to the deliverable), pushbacks from the node that builds on
-it, and acceptances by the owner. Every state is computed from the plan plus that log:
+claims, deliveries (with link + verification/telemetry receipt fields), pushbacks (including
+cascading transitive invalidation), and acceptances by the owner. Every state and receipt is
+computed from the plan plus that log:
 
   delivered  the latest delivery's link resolves (a file that exists or a URL that answers),
              no pushback came after it, and the node's own `verify` (if any) exits 0
-  done       delivered; for a sink, also accepted by the plan's owner after that delivery
-  ready      not done, not claimed, every predecessor done
+             (for `subplan` nodes, delivered iff every sink of the child plan is done)
+  done       delivered; for a non-subplan sink, also accepted by the plan's owner after delivery
+  ready      not done, not claimed, not a subplan wrapper, every local & remote predecessor done
   blocked    the rest
 
 Usage: dag.py <plan.yaml> <verb> [id] [options]
@@ -16,49 +18,101 @@ Usage: dag.py <plan.yaml> <verb> [id] [options]
   check                          validate the graph (exit 1 on a hard failure)
   ready                          the dispatch list
   show                           every node with its state, and the critical path to each sink
-  brief <id>                     a self-contained brief for whoever builds the node
-  claim <id> --agent A           an agent takes a ready node
-  deliver <id> --link L [--note N]
-                                 hand in the deliverable; ends the claim
-  pushback <id> --by B --reason R
-                                 node B can't build on <id>'s deliverable; reopens <id>
-  release <id> [--note N]        give a node back undelivered; ends the claim
-  review                         delivered sinks waiting for the owner's acceptance, with links
-  accept <id>                    the owner accepts a delivered sink (people only; not on MCP)
+  brief <id>                     a self-contained brief (with 1-hop contracts slice) for builders
+  claim <id> --agent A           an agent takes a ready node and gets a one-time attempt token
+                                 (gates are refused: only review-gate claims and completes them)
+  deliver <id> --link L --token T [--note N] [--agent A] [--model M] [--tokens T] [--cost C]
+                                 the live claim hands in the deliverable; records receipt telemetry
+  review-gate <id> [--model M] [--effort E] [--max-turns N] [--max-budget-usd U] [--timeout S]
+                                 derive a gate's inputs, launch the read-only reviewer, keep its
+                                 receipt, and complete the gate only on a valid, fresh pass
+  resolve-finding <gate> --finding F --resolution repaired|invalid|requirement-change
+           --link EVIDENCE --reason R
+                                 the owner closes a review finding on evidence (people only)
+  pushback <id> --by B --reason R [--token T]
+                                 B's live claim (or an open finding of gate B against <id>'s
+                                 reviewed work) reopens ancestor <id> and cascades in-between
+  release <id> --token T | --attempt A [--note N]
+                                 give a node back undelivered; ends that attempt's claim
+  review                         delivered sinks waiting for the owner's verdict, with their
+                                 links, delivery attempts and the two commands below
+  accept <id> [--attempt A]      the owner accepts a delivered sink (people only; not on MCP);
+                                 with --attempt, only if that delivery is still the current one
+  send-back <id> --attempt A --reason R [--link EVIDENCE]
+                                 the owner sends back the delivery that was shown (people only;
+                                 not on MCP): reopens the sink, never a newer result
   add <id> --title T --done-when D [--verify CMD] [--kind K] [--owner O] [--brief B]
+           [--subplan S] [--files F ...] [--implements I ...] [--contracts C ...]
            [--after X ...] [--before Z ...]
                                  add work found along the way
+  export-artifact [--slug S] [--output P]
+                                 emit declarative portal.artifact.v1 JSON via portal_export.py
+  sync-portal [--slug S] [--output P] [--portal-dir D] [--validate-only] [--actor A]
+                                 validate (and publish unless --validate-only) via portalctl
+
+A claim token proves possession of the current attempt, nothing more: it is not an authenticated
+identity, and a caller with a shell can still edit the log. `accept`, `send-back` and
+`resolve-finding` record the owner's name without establishing who ran them. See SKILL.md for
+the boundaries.
 """
 
 from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import yaml
 
-KINDS = {"task", "input", "decision", "question"}
+KINDS = {"task", "input", "decision", "question", "gate", "subplan"}
 REQUIRED = ("title", "kind", "done_when")
 VERIFY_TIMEOUT = 120
 URL_TIMEOUT = 15
+
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+REMOTE_REF_RE = re.compile(
+    r"^plan://([a-z0-9]+(?:-[a-z0-9]+)*)#([a-z0-9]+(?:-[a-z0-9]+)*)$"
+)
+
+_PLAN_CACHE: dict[Path, "Plan"] = {}
+_LOADING_STACK: list[Path] = []
+
+
+def clear_plan_cache() -> None:
+    _PLAN_CACHE.clear()
+    _LOADING_STACK.clear()
+
+
+def parse_remote_ref(ref: str) -> tuple[str, str] | None:
+    match = REMOTE_REF_RE.match(ref)
+    if not match:
+        return None
+    return match.group(1), match.group(2)
 
 
 def link_resolves(link: str, root: Path) -> bool:
     if link.startswith(("http://", "https://")):
         for method in ("HEAD", "GET"):
             try:
-                req = urllib.request.Request(link, method=method,
-                                             headers={"User-Agent": "work-dag"})
+                req = urllib.request.Request(
+                    link,
+                    method=method,
+                    headers={"User-Agent": "work-dag"},
+                )
                 with urllib.request.urlopen(req, timeout=URL_TIMEOUT) as resp:
                     if resp.status < 400:
                         return True
@@ -71,11 +125,219 @@ def link_resolves(link: str, root: Path) -> bool:
     return path.is_dir() or (path.is_file() and path.stat().st_size > 0)
 
 
+def git_head_rev(cwd: Path) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            rev = proc.stdout.strip()
+            return rev or None
+    except Exception:
+        pass
+    return None
+
+
+# --- attempts and input identity ---------------------------------------------
+
+ENGINE_FILES = {
+    "runs.jsonl",
+    ".dag.lock",
+    "index.html",
+    "progress.html",
+    "portal-artifact.json",
+    ".receipts",
+}
+SKIPPED_DIRS = {".git", "node_modules", "__pycache__", ".venv"}
+MAX_TREE_FILES = 5000
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def new_attempt() -> tuple[str, str, str]:
+    """A fresh (token, attempt id, token hash). Only the id and the hash are ever logged."""
+    token = secrets.token_hex(16)
+    digest = token_digest(token)
+    return token, digest[:12], digest
+
+
+def attempt_of(claim: dict) -> str:
+    """The public id of a claim's attempt; claims logged before tokens existed are `legacy`."""
+    return str(claim.get("attempt") or "legacy")
+
+
+def canonical_digest(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def git_toplevel(cwd: Path) -> Path | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return Path(proc.stdout.strip())
+    except Exception:
+        pass
+    return None
+
+
+def fingerprint(ref: str, root: Path, alt_root: Path | None = None) -> dict[str, Any]:
+    """Content identity of a deliverable link or declared file, or why it has none.
+
+    Relative paths resolve against the plan folder, then `alt_root` (the repository). An input
+    without a sha256 is `unpinned`: a review cannot establish its freshness and says so.
+    """
+    if ref.startswith(("http://", "https://")):
+        return {
+            "ref": ref,
+            "type": "url",
+            "sha256": None,
+            "unpinned": "remote content is not fingerprinted",
+        }
+    path = Path(os.path.expanduser(ref))
+    if not path.is_absolute():
+        candidates = [root / path] + ([alt_root / path] if alt_root else [])
+        path = next((c for c in candidates if c.exists()), candidates[0])
+    out: dict[str, Any] = {"ref": ref, "path": str(path)}
+    try:
+        if path.is_file():
+            return {**out, "type": "file", "sha256": sha256_file(path)}
+        if path.is_dir():
+            plan_root = root.resolve()
+            entries: list[str] = []
+            for cur, dirs, files in os.walk(path):
+                here = Path(cur)
+                # The engine's own files in the plan folder change on every event; they are
+                # never part of the reviewed work.
+                owned = ENGINE_FILES if here.resolve() == plan_root else set()
+                dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and d not in owned]
+                for name in files:
+                    item = here / name
+                    if name in owned or not item.is_file():
+                        continue
+                    entries.append(f"{item.relative_to(path).as_posix()}\0{sha256_file(item)}")
+                    if len(entries) > MAX_TREE_FILES:
+                        return {
+                            **out,
+                            "type": "dir",
+                            "sha256": None,
+                            "unpinned": f"more than {MAX_TREE_FILES} files",
+                        }
+            digest = hashlib.sha256("\n".join(sorted(entries)).encode("utf-8")).hexdigest()
+            return {**out, "type": "dir", "sha256": digest, "files": len(entries)}
+    except OSError as exc:
+        return {**out, "type": "unreadable", "sha256": None, "unpinned": type(exc).__name__}
+    return {**out, "type": "missing", "sha256": None, "unpinned": "path does not exist"}
+
+
+def work_digests(manifest: dict[str, Any]) -> tuple[dict[str, str], str]:
+    """Per-node and whole-block identity of the delivered work itself.
+
+    Only content counts for the deliverable: the same bytes redelivered, handed in from another
+    path, or judged against an edited criterion keep the same identity, so none of those reads
+    as a repair. A declared file is identified by its path as well as its content.
+    """
+
+    def content(fp: dict[str, Any] | None, *, with_path: bool) -> dict[str, Any] | None:
+        if fp is None:
+            return None
+        out = {"type": fp["type"], "sha256": fp["sha256"]}
+        if with_path:
+            out["path"] = fp.get("path") or fp.get("ref")
+        return out
+
+    per = {
+        n["node"]: canonical_digest(
+            {
+                "link": content(n["link"], with_path=False),
+                "files": [content(f, with_path=True) for f in n["declared_files"]],
+            }
+        )
+        for n in manifest["work"]
+    }
+    return per, canonical_digest(per)
+
+
+def changed_inputs(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """Names of the review inputs that differ between two manifests of the same gate."""
+    if canonical_digest(before) == canonical_digest(after):
+        return []
+    names: list[str] = []
+    for section in ("work", "boundaries"):
+        old = {str(n.get("node") or n.get("ref")): n for n in before[section]}
+        new = {str(n.get("node") or n.get("ref")): n for n in after[section]}
+        names += [k for k in sorted(set(old) | set(new)) if old.get(k) != new.get(k)]
+    docs = sorted(set(before["documents"]) | set(after["documents"]))
+    names += [d for d in docs if before["documents"].get(d) != after["documents"].get(d)]
+    if before["gate"] != after["gate"]:
+        names.append("the gate's own definition")
+    return names or ["the plan"]
+
+
+def finding_covers(finding: dict, key: str) -> bool:
+    """Whether a finding was raised against `key`: by name, or on a block whose review covered it."""
+    if finding.get("node"):
+        return finding["node"] == key
+    return key in (finding.get("reviewed") or {})
+
+
+def identity_gaps(manifest: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(blocking, uncovered): inputs under review that have no content identity.
+
+    A review can certify only bytes the engine fingerprints at launch and again at completion.
+    A declared file must have a digest or be absent (absence is rechecked like a digest). A
+    deliverable without one (a URL, an oversized or unreadable tree) is tolerated only beside
+    declared content and is then reported as not covered. A node with no fingerprinted content
+    at all gives a review nothing it could certify.
+    """
+    blocking: list[str] = []
+    uncovered: list[str] = []
+    for n in manifest["work"]:
+        files = n["declared_files"]
+        blocking += [
+            f"{n['node']}: declared file {f.get('path') or f['ref']} ({f.get('unpinned')})"
+            for f in files
+            if not f.get("sha256") and f.get("type") != "missing"
+        ]
+        link = n["link"]
+        if link and not link.get("sha256"):
+            label = (
+                f"{n['node']}: deliverable {link.get('path') or link['ref']} "
+                f"({link.get('unpinned')})"
+            )
+            if any(f.get("sha256") for f in files):
+                uncovered.append(label)
+            else:
+                blocking.append(f"{label}, and it declares no file with content")
+    return blocking, uncovered
+
+
 class Plan:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, remote_read: bool = False):
         self.path = path.resolve()
         self.root = self.path.parent
-        self.data = yaml.safe_load(self.path.read_text()) or {}
+        self.remote_read = remote_read or bool(os.environ.get("DAG_REMOTE_READ"))
+        self.data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
         self.title = self.data.get("title", "")
         self.owner = self.data.get("owner", "carlos")
         self.nodes: dict[str, dict] = self.data.get("nodes") or {}
@@ -83,32 +345,129 @@ class Plan:
             node.setdefault("after", [])
             node.setdefault("files", [])
             node.setdefault("implements", [])
+            node.setdefault("contracts", [])
         self.events = self._read_events()
         self._delivered: dict[str, bool] = {}
+        self._contracts_cache: dict[str, Any] | None = None
+
+    # --- cross-plan resolution & edges -----------------------------------
+
+    def local_preds(self, key: str) -> list[str]:
+        return [
+            p
+            for p in self.nodes.get(key, {}).get("after", [])
+            if isinstance(p, str) and not p.startswith("plan://")
+        ]
+
+    def remote_preds(self, key: str) -> list[tuple[str, str, str]]:
+        out: list[tuple[str, str, str]] = []
+        for p in self.nodes.get(key, {}).get("after", []):
+            if isinstance(p, str) and p.startswith("plan://"):
+                parsed = parse_remote_ref(p)
+                if parsed is not None:
+                    out.append((p, parsed[0], parsed[1]))
+        return out
+
+    def resolve_remote_plan(self, slug: str) -> tuple["Plan" | None, str | None]:
+        if not isinstance(slug, str) or not SLUG_RE.match(slug):
+            return None, f"invalid plan slug {slug!r}"
+        parent = self.root.parent.resolve()
+        target = (parent / slug / "plan.yaml").resolve()
+        if target.parent.parent != parent:
+            return None, f"plan slug {slug!r} escapes sibling plan root"
+        active_stack = _LOADING_STACK if _LOADING_STACK else [self.path]
+        if target in active_stack:
+            chain = [p.parent.name for p in active_stack] + [target.parent.name]
+            return None, f"cross-plan cycle: {' -> '.join(chain)}"
+        if not target.is_file():
+            return None, f"missing remote plan {target}"
+        if target in _PLAN_CACHE:
+            return _PLAN_CACHE[target], None
+        pushed_self = False
+        if not _LOADING_STACK:
+            _LOADING_STACK.append(self.path)
+            pushed_self = True
+        _LOADING_STACK.append(target)
+        try:
+            child = Plan(target, remote_read=True)
+            # Trigger structural check while _LOADING_STACK is active to catch transitive cycles
+            child_hard = child.structural()
+            cycle_errs = [h for h in child_hard if "cross-plan cycle:" in h]
+            if cycle_errs:
+                return None, cycle_errs[0]
+            _PLAN_CACHE[target] = child
+            return child, None
+        except Exception as exc:
+            return None, f"unreadable remote plan {target}: {exc}"
+        finally:
+            _LOADING_STACK.pop()
+            if pushed_self:
+                _LOADING_STACK.pop()
+
+    def remote_done(self, slug: str, rnode: str) -> bool:
+        child, err = self.resolve_remote_plan(slug)
+        if err or child is None or child.structural() or rnode not in child.nodes:
+            return False
+        return child.done(rnode)
+
+    def subplan_sinks_done(self, key: str) -> bool:
+        slug = self.nodes.get(key, {}).get("subplan", "")
+        child, err = self.resolve_remote_plan(slug)
+        if err or child is None or child.structural() or not child.nodes:
+            return False
+        sinks = [k for k in child.nodes if child.is_sink(k)]
+        return bool(sinks) and all(child.done(s) for s in sinks)
 
     def ancestors(self, key: str) -> set[str]:
         out: set[str] = set()
-        stack = list(self.nodes.get(key, {}).get("after", []))
+        stack = list(self.local_preds(key))
         while stack:
             cur = stack.pop()
             if cur not in out and cur in self.nodes:
                 out.add(cur)
-                stack.extend(self.nodes[cur].get("after", []))
+                stack.extend(self.local_preds(cur))
+        return out
+
+    def descendants(self, key: str) -> set[str]:
+        succ = self.successors()
+        out: set[str] = set()
+        stack = list(succ.get(key, []))
+        while stack:
+            cur = stack.pop()
+            if cur not in out and cur in self.nodes:
+                out.add(cur)
+                stack.extend(succ.get(cur, []))
         return out
 
     def spec_requirements(self) -> list[str]:
         spec = self.root / "spec.md"
         if not spec.is_file():
             return []
-        found = re.findall(r"\bREQ-[A-Z0-9-]+\b", spec.read_text())
+        found = re.findall(r"\bREQ-[A-Z0-9-]+\b", spec.read_text(encoding="utf-8"))
         return list(dict.fromkeys(found))
 
     def pair_gaps(self) -> list[str]:
         pairs = self.root / "pairs.csv"
         if not pairs.is_file():
             return []
-        found = re.findall(r"\bGAP-[A-Z0-9-]+\b", pairs.read_text())
+        found = re.findall(r"\bGAP-[A-Z0-9-]+\b", pairs.read_text(encoding="utf-8"))
         return list(dict.fromkeys(found))
+
+    def contracts_map(self) -> dict[str, Any]:
+        if self._contracts_cache is not None:
+            return self._contracts_cache
+        cfile = self.root / "contracts.yaml"
+        if not cfile.is_file():
+            self._contracts_cache = {}
+            return self._contracts_cache
+        raw = yaml.safe_load(cfile.read_text(encoding="utf-8")) or {}
+        if isinstance(raw, dict) and isinstance(raw.get("contracts"), dict):
+            self._contracts_cache = raw["contracts"]
+        elif isinstance(raw, dict):
+            self._contracts_cache = raw
+        else:
+            self._contracts_cache = {}
+        return self._contracts_cache
 
     # --- the log ---------------------------------------------------------
 
@@ -116,7 +475,22 @@ class Plan:
         log = self.root / "runs.jsonl"
         if not log.exists():
             return []
-        return [json.loads(raw) for raw in log.read_text().splitlines() if raw.strip()]
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        events: list[dict] = []
+        for idx, raw in enumerate(lines):
+            stripped = raw.strip()
+            if not stripped:
+                continue
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict):
+                    events.append(parsed)
+            except json.JSONDecodeError:
+                if idx == len(lines) - 1:
+                    # Ignore a torn trailing line written concurrently
+                    continue
+                raise
+        return events
 
     def history(self, key: str) -> list[dict]:
         return [e for e in self.events if e.get("node") == key]
@@ -125,29 +499,259 @@ class Plan:
         """The current delivery: the last one, unless a pushback came after it."""
         current = None
         for event in self.history(key):
-            if event["event"] == "deliver":
+            if event.get("event") == "deliver":
                 current = event
-            elif event["event"] == "pushback":
+            elif event.get("event") == "pushback":
                 current = None
         return current
+
+    def builder_of(self, key: str) -> str | None:
+        """Return the agent identity responsible for the current live delivery of key."""
+        delivery = self.latest_delivery(key)
+        if not delivery:
+            return None
+        if delivery.get("agent") and delivery.get("agent") != "unknown":
+            return str(delivery["agent"])
+        last_claim_agent: str | None = None
+        for event in self.history(key):
+            if event is delivery:
+                break
+            if event.get("event") == "claim":
+                ag = event.get("agent")
+                last_claim_agent = str(ag) if ag and ag != "unknown" else None
+        return last_claim_agent
+
+    def node_receipt(self, key: str) -> dict[str, Any]:
+        """Derive execution and verification receipt dynamically from runs.jsonl."""
+        hist = self.history(key)
+        deliveries = [e for e in hist if e.get("event") == "deliver"]
+        pushbacks = [e for e in hist if e.get("event") == "pushback"]
+        latest = self.latest_delivery(key)
+        ref = latest or (deliveries[-1] if deliveries else None)
+        agent: str | None = None
+        if ref is not None:
+            raw_ag = ref.get("agent")
+            if raw_ag and raw_ag != "unknown":
+                agent = str(raw_ag)
+            else:
+                for ev in hist:
+                    if ev is ref:
+                        break
+                    if ev.get("event") == "claim":
+                        c_ag = ev.get("agent")
+                        agent = str(c_ag) if c_ag and c_ag != "unknown" else None
+        return {
+            "node": key,
+            "agent": agent,
+            "repoRev": ref.get("repo_rev") if ref else None,
+            "verifyCmd": self.nodes.get(key, {}).get("verify"),
+            "verifyOkAtDelivery": ref.get("verify_ok") if ref else None,
+            "verifyMs": ref.get("verify_ms") if ref else None,
+            "rounds": len(deliveries),
+            "pushbacks": len(pushbacks),
+            "model": ref.get("model") if ref else None,
+            "tokens": ref.get("tokens") if ref else None,
+            "costUsd": ref.get("cost_usd") if ref else None,
+            "deliveredAt": latest.get("at") if latest else None,
+        }
 
     def pushbacks_since_delivery(self, key: str) -> list[dict]:
         out: list[dict] = []
         for event in self.history(key):
-            if event["event"] == "deliver":
+            if event.get("event") == "deliver":
                 out = []
-            elif event["event"] == "pushback":
+            elif event.get("event") == "pushback":
                 out.append(event)
         return out
 
     def claims(self) -> dict[str, dict]:
         live: dict[str, dict] = {}
         for event in self.events:
-            if event["event"] == "claim":
-                live[event["node"]] = event
-            elif event["event"] in {"deliver", "release"}:
-                live.pop(event["node"], None)
+            ev_type = event.get("event")
+            node_id = event.get("node")
+            if not node_id:
+                continue
+            if ev_type == "claim":
+                live[node_id] = event
+            elif ev_type in {"deliver", "release"}:
+                live.pop(node_id, None)
         return live
+
+    # --- attempts and launched reviews -------------------------------------
+
+    def claim_problem(self, key: str, token: str | None) -> str | None:
+        """Why `token` does not hold the live claim on key; None when it does."""
+        live = self.claims().get(key)
+        digest = token_digest(token) if token else None
+        if live is None:
+            matched: str | None = None
+            for event in self.history(key) if digest else []:
+                kind = event.get("event")
+                if kind == "claim" and event.get("token_sha256") == digest:
+                    matched = attempt_of(event)
+                elif matched and kind in {"deliver", "release"}:
+                    how = "already delivered" if kind == "deliver" else "was released"
+                    return f"attempt {matched} on {key} {how} and cannot act again"
+            return f"{key} has no live claim; claim it first"
+        if not digest:
+            return f"{key} is claimed; this needs that claim's --token"
+        if not live.get("token_sha256"):
+            return (
+                f"the live claim on {key} predates attempt tokens; release it with "
+                f"`release {key} --attempt legacy` and claim again"
+            )
+        if not hmac.compare_digest(str(live["token_sha256"]), digest):
+            return f"this token does not hold the live claim on {key}; another attempt does"
+        return None
+
+    def review_block(self, gate: str) -> list[str]:
+        """Local ancestors a gate reviews: back to, and including, earlier gates and subplans."""
+        block: set[str] = set()
+        stack = list(self.local_preds(gate))
+        while stack:
+            cur = stack.pop()
+            if cur in block or cur not in self.nodes:
+                continue
+            block.add(cur)
+            if self.nodes[cur].get("kind") not in {"gate", "subplan"}:
+                stack.extend(self.local_preds(cur))
+        return [k for k in self.topo() if k in block]
+
+    def review_manifest(self, gate: str) -> dict[str, Any]:
+        """What a launched review of `gate` inspects, derived from the plan and the log.
+
+        `work` is under review; `boundaries` (earlier gates, subplans, plan:// refs) are context.
+        """
+        alt = git_toplevel(self.root)
+        work: list[dict[str, Any]] = []
+        boundaries: list[dict[str, Any]] = []
+
+        def remote(key: str) -> None:
+            for raw_ref, slug, rnode in self.remote_preds(key):
+                entry = {"ref": raw_ref, "done": self.remote_done(slug, rnode)}
+                if entry not in boundaries:
+                    boundaries.append(entry)
+
+        for key in self.review_block(gate):
+            node = self.nodes[key]
+            kind = node.get("kind")
+            if kind == "subplan":
+                boundaries.append(
+                    {"node": key, "kind": kind, "subplan": node.get("subplan"), "done": self.done(key)}
+                )
+                continue
+            delivery = self.latest_delivery(key)
+            identity = (
+                {
+                    f: delivery.get(f)
+                    for f in ("at", "attempt", "agent", "link", "repo_rev", "verify_ok", "review")
+                }
+                if delivery
+                else None
+            )
+            link = fingerprint(str(delivery.get("link", "")), self.root, alt) if delivery else None
+            if kind == "gate":
+                boundaries.append(
+                    {"node": key, "kind": kind, "title": node.get("title"), "delivery": identity, "link": link}
+                )
+                continue
+            work.append(
+                {
+                    "node": key,
+                    "kind": kind,
+                    "title": node.get("title"),
+                    "done_when": node.get("done_when"),
+                    "brief": node.get("brief"),
+                    "verify": node.get("verify"),
+                    "implements": list(node.get("implements") or []),
+                    "contracts": list(node.get("contracts") or []),
+                    "delivery": identity,
+                    "link": link,
+                    "declared_files": [
+                        fingerprint(str(f), self.root, alt) for f in node.get("files") or []
+                    ],
+                }
+            )
+            remote(key)
+        remote(gate)
+        gnode = self.nodes[gate]
+        return {
+            "schema": "work-dag.review-inputs.v1",
+            "plan": str(self.path),
+            "gate": {
+                "node": gate,
+                "title": gnode.get("title"),
+                "done_when": gnode.get("done_when"),
+                "brief": gnode.get("brief"),
+                "verify": gnode.get("verify"),
+            },
+            "work": work,
+            "boundaries": boundaries,
+            "documents": {
+                name: fingerprint(name, self.root)
+                for name in ("spec.md", "contracts.yaml", "pairs.csv")
+                if (self.root / name).is_file()
+            },
+        }
+
+    def findings(self, gate: str) -> tuple[list[dict], list[dict]]:
+        """(open, owner-resolved) findings of this gate's launched reviews since its last pass.
+
+        A finding is raised by a `review` event with outcome `findings`, or by the owner sending
+        back this gate's delivered outcome. Only two things close it: a later review that passes
+        (which the engine launches only once the finding's work has changed), or a
+        `finding_resolved` event recorded by the owner on evidence. Each finding keeps `reviewed`,
+        the per-node identity of the work it was raised against.
+        """
+        open_: dict[str, dict] = {}
+        resolved: list[dict] = []
+
+        def raised(item: dict, ref: str, event: dict) -> dict:
+            reviewed = event.get("work") or {}
+            node = item.get("node")
+            work_at = reviewed.get(node) if node else event.get("block_work")
+            return {**item, "ref": ref, "work_at_finding": work_at, "reviewed": reviewed}
+
+        for event in self.history(gate):
+            kind = event.get("event")
+            if kind == "review" and event.get("outcome") == "findings":
+                for item in event.get("findings") or []:
+                    ref = f"{event.get('review')}#{item.get('id')}"
+                    open_[ref] = raised(item, ref, event)
+            elif kind == "pushback" and event.get("via") == "send-back" and event.get("send_back"):
+                # The owner sent this gate's outcome back: a finding on the block as it was shown.
+                ref = f"{event['send_back']}#PO"
+                item = {
+                    "id": "PO",
+                    "node": None,
+                    "criterion": f"{event.get('by')}'s verdict on the outcome shown "
+                    f"(delivery attempt {event.get('delivery_attempt')})",
+                    "evidence": str(event.get("evidence") or "the owner's statement"),
+                    "summary": str(event.get("reason") or ""),
+                }
+                open_[ref] = raised(item, ref, event)
+            elif kind == "review" and event.get("outcome") == "pass":
+                open_.clear()
+                resolved.clear()
+            elif kind == "finding_resolved" and event.get("finding") in open_:
+                resolved.append(
+                    {
+                        **open_.pop(event["finding"]),
+                        "resolution": event.get("resolution"),
+                        "reason": event.get("reason"),
+                        "evidence": event.get("evidence"),
+                        "by": event.get("by"),
+                    }
+                )
+        return list(open_.values()), resolved
+
+    def findings_against(self, key: str) -> list[dict]:
+        """Open findings of downstream gates that name this node or cover it as part of a block."""
+        out: list[dict] = []
+        for gate in self.topo():
+            if self.nodes[gate].get("kind") == "gate" and key in self.ancestors(gate):
+                out += [{**f, "gate": gate} for f in self.findings(gate)[0] if finding_covers(f, key)]
+        return out
 
     def accepted(self, key: str) -> bool:
         delivery = self.latest_delivery(key)
@@ -157,7 +761,7 @@ class Plan:
         for event in self.history(key):
             if event is delivery:
                 after = True
-            elif after and event["event"] == "accept":
+            elif after and event.get("event") == "accept":
                 return True
         return False
 
@@ -166,16 +770,38 @@ class Plan:
     def is_sink(self, key: str) -> bool:
         return not self.successors()[key]
 
+    def all_preds_done(self, key: str) -> bool:
+        return all(self.done(p) for p in self.local_preds(key)) and all(
+            self.remote_done(slug, rnode) for _, slug, rnode in self.remote_preds(key)
+        )
+
     def delivered(self, key: str) -> bool:
         if key not in self._delivered:
+            node = self.nodes[key]
+            if node.get("kind") == "subplan":
+                self._delivered[key] = self.all_preds_done(key) and self.subplan_sinks_done(key)
+                return self._delivered[key]
             delivery = self.latest_delivery(key)
-            ok = bool(delivery) and link_resolves(delivery["link"], self.root)
-            if ok and self.nodes[key].get("verify") and not os.environ.get("DAG_VERIFYING"):
+            ok = (
+                bool(delivery)
+                and delivery.get("verify_ok") is not False
+                and link_resolves(delivery["link"], self.root)
+            )
+            if (
+                ok
+                and node.get("verify")
+                and not os.environ.get("DAG_VERIFYING")
+                and not self.remote_read
+            ):
                 try:
                     proc = subprocess.run(
-                        self.nodes[key]["verify"], shell=True, cwd=self.root,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        timeout=VERIFY_TIMEOUT, env={**os.environ, "DAG_VERIFYING": "1"},
+                        node["verify"],
+                        shell=True,
+                        cwd=self.root,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=VERIFY_TIMEOUT,
+                        env={**os.environ, "DAG_VERIFYING": "1"},
                     )
                     ok = proc.returncode == 0
                 except subprocess.TimeoutExpired:
@@ -184,17 +810,25 @@ class Plan:
         return self._delivered[key]
 
     def done(self, key: str) -> bool:
+        node = self.nodes[key]
+        if node.get("kind") == "subplan":
+            return self.delivered(key)
         if not self.delivered(key):
             return False
-        node = self.nodes[key]
         if node.get("kind") in {"input", "decision"} and node.get("owner") == self.owner:
             return True
         return self.accepted(key) if self.is_sink(key) else True
 
     def ready(self, key: str) -> bool:
-        return (not self.done(key) and key not in self.claims()
-                and not (self.is_sink(key) and self.delivered(key))
-                and all(self.done(p) for p in self.nodes[key]["after"]))
+        node = self.nodes[key]
+        if node.get("kind") == "subplan":
+            return False
+        return (
+            not self.done(key)
+            and key not in self.claims()
+            and not (self.is_sink(key) and self.delivered(key))
+            and self.all_preds_done(key)
+        )
 
     def state(self, key: str) -> str:
         if self.done(key):
@@ -207,8 +841,8 @@ class Plan:
 
     def successors(self) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {key: [] for key in self.nodes}
-        for key, node in self.nodes.items():
-            for pred in node["after"]:
+        for key in self.nodes:
+            for pred in self.local_preds(key):
                 if pred in out:
                     out[pred].append(key)
         return out
@@ -221,7 +855,7 @@ class Plan:
             if key in seen:
                 return
             seen.add(key)
-            for pred in self.nodes[key]["after"]:
+            for pred in self.local_preds(key):
                 if pred in self.nodes:
                     visit(pred)
             order.append(key)
@@ -239,10 +873,11 @@ class Plan:
                     memo[key] = []
                 else:
                     best: list[str] = []
-                    for pred in self.nodes[key]["after"]:
-                        chain = longest(pred)
-                        if len(chain) > len(best):
-                            best = chain
+                    for pred in self.local_preds(key):
+                        if pred in self.nodes:
+                            chain = longest(pred)
+                            if len(chain) > len(best):
+                                best = chain
                     memo[key] = best + [key]
             return memo[key]
 
@@ -257,7 +892,7 @@ class Plan:
         def visit(key: str) -> list[str] | None:
             state[key] = 1
             stack.append(key)
-            for pred in self.nodes[key]["after"]:
+            for pred in self.local_preds(key):
                 if pred not in self.nodes:
                     continue
                 if state.get(pred, 0) == 0:
@@ -280,18 +915,50 @@ class Plan:
     def structural(self) -> list[str]:
         hard: list[str] = []
         for key, node in self.nodes.items():
+            if not isinstance(key, str) or not SLUG_RE.match(key):
+                hard.append(
+                    f"{key!r}: node id must match lowercase slug pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$"
+                )
             for field in REQUIRED:
                 if not node.get(field):
                     hard.append(f"{key}: missing {field}")
-            if node.get("kind") and node["kind"] not in KINDS:
-                hard.append(f"{key}: kind {node['kind']!r} is not one of {sorted(KINDS)}")
-            if node.get("kind") in {"input", "decision"} and not node.get("owner"):
-                hard.append(f"{key}: an {node['kind']} needs an owner")
+            kind = node.get("kind")
+            if kind and kind not in KINDS:
+                hard.append(f"{key}: kind {kind!r} is not one of {sorted(KINDS)}")
+            if kind in {"input", "decision"} and not node.get("owner"):
+                hard.append(f"{key}: an {kind} needs an owner")
+            if kind == "subplan":
+                sub = node.get("subplan")
+                if not sub or not isinstance(sub, str) or not SLUG_RE.match(sub):
+                    hard.append(
+                        f"{key}: subplan node requires a valid sibling slug in 'subplan'"
+                    )
+                else:
+                    _, err = self.resolve_remote_plan(sub)
+                    if err and "cross-plan cycle:" in err:
+                        hard.append(f"{key}: {err}")
+            elif node.get("subplan"):
+                hard.append(f"{key}: 'subplan' attribute is only valid when kind is 'subplan'")
             for stray in ("status", "result", "link", "done_at", "doing_at"):
                 if stray in node:
-                    hard.append(f"{key}: {stray!r} is state; it belongs in runs.jsonl, not the plan")
-            for pred in node["after"]:
-                if pred not in self.nodes:
+                    hard.append(
+                        f"{key}: {stray!r} is state; it belongs in runs.jsonl, not the plan"
+                    )
+            for pred in node.get("after") or []:
+                if not isinstance(pred, str):
+                    hard.append(f"{key}: non-string predecessor {pred!r}")
+                elif pred.startswith("plan://"):
+                    parsed = parse_remote_ref(pred)
+                    if parsed is None:
+                        hard.append(
+                            f"{key}: invalid cross-plan reference {pred!r} "
+                            "(expected plan://<slug>#<node>)"
+                        )
+                    else:
+                        _, err = self.resolve_remote_plan(parsed[0])
+                        if err and "cross-plan cycle:" in err:
+                            hard.append(f"{key}: {err}")
+                elif pred not in self.nodes:
                     hard.append(f"{key}: comes after unknown node {pred!r}")
         if not hard:
             cycle = self.find_cycle()
@@ -302,14 +969,50 @@ class Plan:
     def check(self) -> tuple[list[str], list[str]]:
         hard = self.structural()
         soft: list[str] = []
-        if hard or os.environ.get("DAG_VERIFYING"):
+        if hard:
             return hard, soft
         succ = self.successors()
         reqs = self.spec_requirements()
         gaps = self.pair_gaps()
+        c_map = self.contracts_map()
+        has_contracts_file = (self.root / "contracts.yaml").is_file()
         covered: set[str] = set()
-        for node in self.nodes.values():
+        for key, node in self.nodes.items():
             covered.update(node.get("implements") or [])
+            for cname in node.get("contracts") or []:
+                if not has_contracts_file:
+                    hard.append(
+                        f"{key}: declares contract {cname!r} but contracts.yaml is missing"
+                    )
+                elif cname not in c_map:
+                    hard.append(
+                        f"{key}: declares unknown contract {cname!r} not in contracts.yaml"
+                    )
+            if node.get("kind") == "subplan":
+                sub = node.get("subplan", "")
+                child, err = self.resolve_remote_plan(sub)
+                if err:
+                    soft.append(f"{key}: subplan {sub!r} unresolved ({err})")
+                elif child is not None:
+                    child_hard = child.structural()
+                    if child_hard:
+                        soft.append(
+                            f"{key}: subplan {sub!r} has structural errors ({child_hard[0]})"
+                        )
+            for raw_ref, slug, rnode in self.remote_preds(key):
+                child, err = self.resolve_remote_plan(slug)
+                if err:
+                    soft.append(f"{key}: remote dependency {raw_ref} unresolved ({err})")
+                elif child is not None:
+                    child_hard = child.structural()
+                    if child_hard:
+                        soft.append(
+                            f"{key}: remote plan {slug!r} has structural errors ({child_hard[0]})"
+                        )
+                    elif rnode not in child.nodes:
+                        soft.append(
+                            f"{key}: remote node {rnode!r} not found in plan {slug!r}"
+                        )
         for req in reqs:
             if req not in covered:
                 hard.append(f"spec.md requirement {req} is not covered by any node's implements list")
@@ -346,22 +1049,63 @@ class Plan:
                     r"\b(Portal task [0-9a-f]{8}|[A-Z]{2,10}-\d+)\b",
                     node.get("done_when", ""),
                 ):
-                    soft.append(f"{key}: done_when points to an external ticket without a self-contained brief")
+                    soft.append(
+                        f"{key}: done_when points to an external ticket without a self-contained brief"
+                    )
                 if re.search(r"\b(see spec\.md|per R2ouk)\b", combined, re.IGNORECASE):
-                    hard.append(f"{key}: contains external pointer shorthand instead of a self-contained brief")
+                    hard.append(
+                        f"{key}: contains external pointer shorthand instead of a self-contained brief"
+                    )
                 if reqs and not self.is_sink(key) and not self.done(key):
                     if not (node.get("files") or []):
                         soft.append(f"{key}: task node in spec-driven plan has no declared files list")
                     if not (node.get("implements") or []):
-                        soft.append(f"{key}: task node in spec-driven plan has no declared implements list")
-            delivery = self.latest_delivery(key)
-            if delivery and not self.delivered(key):
-                soft.append(f"{key}: its deliverable {delivery['link']} does not resolve "
-                            "or its verify fails")
+                        soft.append(
+                            f"{key}: task node in spec-driven plan has no declared implements list"
+                        )
+            if node.get("kind") != "subplan":
+                delivery = self.latest_delivery(key)
+                if delivery and not self.delivered(key):
+                    soft.append(
+                        f"{key}: its deliverable {delivery['link']} does not resolve "
+                        "or its verify fails"
+                    )
+            if node.get("kind") == "gate":
+                delivery = self.latest_delivery(key)
+                if delivery and not delivery.get("review"):
+                    soft.append(
+                        f"{key}: gate was delivered without a launched-review receipt "
+                        "(legacy or out-of-band); treat it as unreviewed"
+                    )
+                elif delivery:
+                    passed = next(
+                        (
+                            e
+                            for e in self.history(key)
+                            if e.get("event") == "review"
+                            and e.get("review") == delivery.get("review")
+                            and e.get("outcome") == "pass"
+                        ),
+                        None,
+                    )
+                    receipt = Path(str(delivery.get("link", "")))
+                    if not receipt.is_absolute():
+                        receipt = self.root / receipt
+                    if passed is None:
+                        soft.append(
+                            f"{key}: its delivery names review {delivery.get('review')}, "
+                            "which has no passing review event"
+                        )
+                    elif not receipt.is_file() or sha256_file(receipt) != passed.get("receipt_sha256"):
+                        soft.append(f"{key}: its review receipt is missing or changed since the review")
+                open_count = len(self.findings(key)[0])
+                if open_count:
+                    soft.append(f"{key}: {open_count} open review finding(s)")
         return hard, soft
 
 
 # --- writes ----------------------------------------------------------------
+
 
 @contextmanager
 def locked(root: Path):
@@ -373,19 +1117,22 @@ def locked(root: Path):
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def log_event(root: Path, event: dict) -> None:
+def log_event(root: Path, event: dict, *, refresh_dashboard: bool = True) -> None:
     event["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    with open(root / "runs.jsonl", "a") as handle:
+    with open(root / "runs.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(event, ensure_ascii=False) + "\n")
-    write_static_dashboard(root / "plan.yaml")
+    clear_plan_cache()
+    if refresh_dashboard:
+        write_static_dashboard(root / "plan.yaml")
 
 
 def save_plan(plan: Plan) -> None:
     text = yaml.safe_dump(plan.data, sort_keys=False, allow_unicode=True, width=100)
     fd, tmp = tempfile.mkstemp(dir=plan.root, prefix=".plan-", suffix=".yaml")
-    with os.fdopen(fd, "w") as handle:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
     os.replace(tmp, plan.path)
+    clear_plan_cache()
     write_static_dashboard(plan.path)
 
 
@@ -399,24 +1146,34 @@ def write_static_dashboard(path: Path, state: dict | None = None) -> None:
             os.environ["DAG_SNAPSHOT"] = "1"
             try:
                 import dashboard
+
                 state = dashboard.snapshot(path)
             finally:
                 os.environ.pop("DAG_SNAPSHOT", None)
-        tpl = (Path(__file__).resolve().parent / "dashboard.html").read_text()
+        tpl = (Path(__file__).resolve().parent / "dashboard.html").read_text(encoding="utf-8")
         payload = json.dumps(state, ensure_ascii=False).replace("</", "<\\/")
         html = tpl.replace("<script>", f"<script>window.__INITIAL_STATE__ = {payload};\n", 1)
         for name in ("index.html", "progress.html"):
-            (path.parent / name).write_text(html)
+            (path.parent / name).write_text(html, encoding="utf-8")
     except Exception:
         pass
 
 
 # --- verbs: each returns (exit code, text) -----------------------------------
 
+
 def describe(plan: Plan, key: str) -> str:
     node = plan.nodes[key]
     owner = f" [{node['owner']}]" if node.get("owner") else ""
-    return f"{key} ({node['kind']}){owner}: {node['title']}"
+    sub = f" -> plan://{node['subplan']}" if node.get("kind") == "subplan" and node.get("subplan") else ""
+    return f"{key} ({node['kind']}){owner}{sub}: {node['title']}"
+
+
+def gate_note(plan: Plan, key: str, *, hint: bool = False) -> str:
+    if plan.nodes[key].get("kind") != "gate":
+        return ""
+    count = len(plan.findings(key)[0])
+    return ("  [run review-gate]" if hint else "") + (f"  [{count} open finding(s)]" if count else "")
 
 
 def do_check(plan: Plan) -> tuple[int, str]:
@@ -430,7 +1187,7 @@ def do_check(plan: Plan) -> tuple[int, str]:
     gaps = plan.pair_gaps()
     cov = ""
     if reqs or gaps:
-        covered = { item for n in plan.nodes.values() for item in (n.get("implements") or []) }
+        covered = {item for n in plan.nodes.values() for item in (n.get("implements") or [])}
         r_ok = sum(1 for r in reqs if r in covered)
         g_ok = sum(1 for g in gaps if g in covered)
         cov = f"; coverage: REQ {r_ok}/{len(reqs)}, GAP {g_ok}/{len(gaps)}"
@@ -442,15 +1199,22 @@ def do_ready(plan: Plan) -> tuple[int, str]:
     write_static_dashboard(plan.path)
     ready = [k for k in plan.topo() if plan.ready(k)]
     if ready:
-        return 0, "\n".join(describe(plan, k) for k in ready)
+        return 0, "\n".join(describe(plan, k) + gate_note(plan, k, hint=True) for k in ready)
     sinks = [k for k in plan.nodes if plan.is_sink(k)]
-    if all(plan.done(s) for s in sinks):
+    if sinks and all(plan.done(s) for s in sinks):
         return 0, "finished: every sink is accepted"
     waiting = [s for s in sinks if plan.delivered(s) and not plan.done(s)]
+    subplans = [
+        f"{k} (subplan:{plan.nodes[k].get('subplan')})"
+        for k in plan.topo()
+        if plan.nodes[k].get("kind") == "subplan" and not plan.done(k) and plan.all_preds_done(k)
+    ]
     claims = list(plan.claims())
     parts = ["nothing ready"]
     if claims:
         parts.append(f"claimed: {', '.join(claims)}")
+    if subplans:
+        parts.append(f"active subplans: {', '.join(subplans)}")
     if waiting:
         parts.append(f"waiting for {plan.owner}'s acceptance: {', '.join(waiting)}")
     return 0, "; ".join(parts)
@@ -458,12 +1222,26 @@ def do_ready(plan: Plan) -> tuple[int, str]:
 
 def do_show(plan: Plan) -> tuple[int, str]:
     lines = []
+    claims = plan.claims()
     for key in plan.topo():
         node = plan.nodes[key]
         after = f"  after: {', '.join(node['after'])}" if node["after"] else ""
         delivery = plan.latest_delivery(key)
         link = f"  -> {delivery['link']}" if delivery and plan.delivered(key) else ""
-        lines.append(f"[{plan.state(key):7}] {describe(plan, key)}{after}{link}")
+        receipt = plan.node_receipt(key)
+        rounds = (
+            f"  [r={receipt['rounds']}, pb={receipt['pushbacks']}]"
+            if receipt["rounds"] or receipt["pushbacks"]
+            else ""
+        )
+        claim = claims.get(key)
+        held = f"  (attempt {attempt_of(claim)} by {claim.get('agent')})" if claim else ""
+        if not claim and delivery and plan.is_sink(key) and plan.state(key) == "review":
+            held = f"  (delivery attempt {attempt_of(delivery)})"
+        lines.append(
+            f"[{plan.state(key):7}] {describe(plan, key)}{after}{link}{rounds}{held}"
+            f"{gate_note(plan, key)}"
+        )
     lines.append("")
     for key in plan.nodes:
         if plan.is_sink(key):
@@ -475,40 +1253,138 @@ def do_show(plan: Plan) -> tuple[int, str]:
 def do_brief(plan: Plan, key: str) -> tuple[int, str]:
     node = plan.nodes[key]
     succ = plan.successors()[key]
+    receipt = plan.node_receipt(key)
     out = [f"# {node['title']}", ""]
     if plan.title:
         out += [f"Part of: {plan.title} (plan: {plan.path})", ""]
+    if node.get("kind") == "subplan":
+        sub = node.get("subplan", "")
+        child, err = plan.resolve_remote_plan(sub)
+        out += [
+            "## Subplan Wrapper",
+            f"Child plan slug: `{sub}` (`{plan.root.parent / sub / 'plan.yaml'}`)",
+            f"Status: {'resolved' if child else f'unresolved ({err})'}",
+            "Do not claim or deliver this node directly; execute leaf nodes in the child plan.",
+            "",
+        ]
     if node.get("implements"):
         out += ["## Implements", ", ".join(node["implements"]), ""]
     if node.get("files"):
         out += ["## Target files (exclusive write scope)", *[f"- `{f}`" for f in node["files"]], ""]
+    if node.get("contracts"):
+        c_map = plan.contracts_map()
+        sliced = {name: c_map[name] for name in node["contracts"] if name in c_map}
+        if sliced:
+            dumped = yaml.safe_dump(sliced, sort_keys=False, allow_unicode=True, width=100).strip()
+            out += ["## Contracts (1-hop slice)", "```yaml", dumped, "```", ""]
     out += ["## Done when", node["done_when"].strip(), ""]
     if node.get("brief"):
         out += ["## Context", node["brief"].strip(), ""]
     pushbacks = plan.pushbacks_since_delivery(key)
     if pushbacks:
         out.append("## Sent back")
+        if receipt["pushbacks"] >= 3:
+            out.append(
+                f"> WARNING: max_rounds threshold reached ({receipt['pushbacks']} pushbacks). "
+                "Escalate to a frontier reviewer or add an owner question node instead of "
+                "repeating the same approach."
+            )
         out += [f"- by {p['by']}: {p['reason']}" for p in pushbacks]
         out.append("")
-    if node["after"]:
+    against = plan.findings_against(key)
+    if against:
+        out.append("## Review findings to repair")
+        out += [
+            f"- `{f['ref']}` (gate {f['gate']}{'' if f.get('node') else ', on the block as a whole'}): "
+            f"{f['summary']} Criterion: {f['criterion']} Evidence: {f['evidence']}"
+            for f in against
+        ]
+        out += [
+            "A finding closes when the delivered work changes and a later review passes, or when "
+            f"{plan.owner} resolves it on evidence. Redelivering the same bytes does not close it. "
+            "If a finding is wrong, add the evidence that shows it (a reproduction, a test, the "
+            "lines that handle it) to what you deliver; the next launched review decides.",
+            "",
+        ]
+    local_p = plan.local_preds(key)
+    remote_p = plan.remote_preds(key)
+    if local_p or remote_p:
         out.append("## Builds on (open each one before you start)")
-        for pred in node["after"]:
-            delivery = plan.latest_delivery(pred)
-            link = delivery["link"] if delivery else "no deliverable"
+        for pred in local_p:
+            if plan.nodes[pred].get("kind") == "subplan":
+                sub = plan.nodes[pred].get("subplan", "")
+                link = str(plan.root.parent / sub / "plan.yaml")
+            else:
+                delivery = plan.latest_delivery(pred)
+                link = delivery["link"] if delivery else "no deliverable"
             out.append(f"- {describe(plan, pred)}: {link}")
-        out += ["",
-                "If any of these is missing, broken or not what its title says, you cannot "
-                "continue: push it back with `pushback <id> --by "
-                f"{key} --reason \"...\"` and stop. That reopens it."]
-        out.append("")
+        for raw_ref, slug, rnode in remote_p:
+            child, _ = plan.resolve_remote_plan(slug)
+            if child and rnode in child.nodes:
+                rdeliv = child.latest_delivery(rnode)
+                rlink = rdeliv["link"] if rdeliv else "no deliverable"
+                out.append(f"- {raw_ref} ({child.nodes[rnode]['title']}): {rlink}")
+            else:
+                out.append(f"- {raw_ref}: unresolved remote deliverable")
+        out += [
+            "",
+            (
+                f"Defects in this block are reported by the launched review: `review-gate {key}` "
+                "records findings, and an open finding lets "
+                f"`pushback <id> --by {key} --reason \"...\"` reopen the node it names, or, for a "
+                "finding on the block as a whole, each reviewed node whose work is unchanged."
+                if node.get("kind") == "gate"
+                else "If any local predecessor (or transitive ancestor) is missing, broken or not "
+                f"what its title says, push it back with `pushback <id> --by {key} --token <claim "
+                "token> --reason \"...\"` and stop. That reopens it and cascades to dependent "
+                "intermediate nodes."
+            ),
+            "",
+        ]
     if succ:
         out += ["## Unblocks"] + [f"- {describe(plan, s)}" for s in succ] + [""]
     claims = plan.claims()
     if key in claims:
-        out += ["## Claimed", f"Claimed by `{claims[key].get('agent', 'unknown')}`.", ""]
+        out += [
+            "## Claimed",
+            f"Claimed by `{claims[key].get('agent', 'unknown')}` "
+            f"(attempt `{attempt_of(claims[key])}`).",
+            "",
+        ]
     elif not plan.ready(key):
-        out += ["## Not ready", "This node is not ready (done or waiting on a "
-                "predecessor). Do not start it.", ""]
+        out += [
+            "## Not ready",
+            "This node is not ready (done, subplan wrapper, or waiting on a predecessor). Do not start it.",
+            "",
+        ]
+    if node.get("kind") == "gate":
+        open_f, resolved_f = plan.findings(key)
+        out += [
+            "## Gate rules",
+            f"This gate completes only through `review-gate {key}`. The engine derives the inputs "
+            f"from the plan and the log ({', '.join(plan.review_block(key)) or 'no local nodes'}), "
+            "launches a read-only reviewer, keeps its receipt under `.receipts/`, and delivers the "
+            "gate only on a successful run with a well-formed pass while its claim and inputs are "
+            "unchanged. `claim` and `deliver` refuse gates: a reviewer name supplied by a caller "
+            "establishes nothing.",
+            "",
+        ]
+        if open_f or resolved_f:
+            out.append("## Review findings")
+            out += [
+                f"- open `{f['ref']}` on {f.get('node') or 'the block'}: {f['summary']}"
+                for f in open_f
+            ]
+            out += [
+                f"- resolved `{f['ref']}` as {f.get('resolution')} by {f.get('by')}: {f.get('reason')}"
+                for f in resolved_f
+            ]
+            out.append("")
+        if plan.is_sink(key):
+            out.append(
+                f"This is an outcome: {plan.owner} accepts it or sends it back after its review passes."
+            )
+        return 0, "\n".join(out).rstrip()
     out += [
         "## Scope",
         "Do only what the done condition needs. Other work you find is not yours: report it to "
@@ -517,36 +1393,159 @@ def do_brief(plan: Plan, key: str) -> tuple[int, str]:
         "run by the coordinator at delivery or in batches.",
         "",
         "## Deliver",
-        f"Hand in a link to the deliverable itself: `deliver {key} --link <path or URL>`. The "
+        f"Hand in a link to the deliverable itself: `deliver {key} --link <path or URL> --token "
+        "<claim token>`. The "
         "link must open the work (a file, a commit, a page), not a note about it. A missing or "
         "dead link is not done.",
     ]
     if node.get("verify"):
-        out.append(f"Coordinator verification check (run externally on deliver, from {plan.root}): `{node['verify']}`")
+        out.append(
+            f"Coordinator verification check (run externally on deliver, from {plan.root}): `{node['verify']}`"
+        )
     if plan.is_sink(key):
-        out.append(f"This is an outcome: {plan.owner} accepts it after you deliver.")
+        out.append(f"This is an outcome: {plan.owner} accepts it or sends it back after you deliver.")
     return 0, "\n".join(out)
 
 
 def do_claim(plan: Plan, key: str, agent: str) -> tuple[int, str]:
     with locked(plan.root):
+        clear_plan_cache()
         plan = Plan(plan.path)
+        node = plan.nodes[key]
+        if node.get("kind") == "subplan":
+            return (
+                1,
+                f"{key} is a subplan ({node.get('subplan')}); claim ready nodes in the child plan instead",
+            )
         if key in plan.claims():
             return 1, f"{key} is already claimed by {plan.claims()[key].get('agent')}"
         if not plan.ready(key):
             return 1, f"{key} is not ready ({plan.state(key)})"
-        log_event(plan.root, {"event": "claim", "node": key, "agent": agent})
-    return 0, f"claimed {describe(plan, key)} for {agent}"
+        agent_norm = (agent or "").strip()
+        if node.get("kind") == "gate":
+            return (
+                1,
+                f"{key} is a gate: only `review-gate {key}` claims and completes it, by launching "
+                "the reviewer itself. A name passed to claim cannot establish an independent review",
+            )
+        token, attempt, digest = new_attempt()
+        log_event(
+            plan.root,
+            {
+                "event": "claim",
+                "node": key,
+                "agent": agent_norm or "unknown",
+                "attempt": attempt,
+                "token_sha256": digest,
+            },
+        )
+    return 0, (
+        f"claimed {describe(plan, key)} for {agent_norm or 'unknown'}\n"
+        f"attempt: {attempt}\n"
+        f"token: {token}\n"
+        "Pass --token to deliver, release or push back from this claim. It is shown once; only "
+        "its hash is stored."
+    )
 
 
-def do_deliver(plan: Plan, key: str, link: str, note: str | None) -> tuple[int, str]:
+def run_verify(plan: Plan, key: str) -> tuple[bool, int, str]:
+    """Run a node's verify command from the plan folder: (ok, milliseconds, error tail)."""
+    verify_cmd = plan.nodes[key].get("verify")
+    if not verify_cmd:
+        return True, 0, ""
+    t0 = time.monotonic()
+    err = ""
+    try:
+        proc = subprocess.run(
+            verify_cmd,
+            shell=True,
+            cwd=plan.root,
+            capture_output=True,
+            text=True,
+            timeout=VERIFY_TIMEOUT,
+            env={**os.environ, "DAG_VERIFYING": "1"},
+        )
+        ok = proc.returncode == 0
+        if not ok:
+            err = (proc.stderr or proc.stdout or "").strip()[-600:]
+    except subprocess.TimeoutExpired:
+        ok, err = False, "verify command timed out"
+    return ok, int(round((time.monotonic() - t0) * 1000)), err
+
+
+def do_deliver(
+    plan: Plan,
+    key: str,
+    link: str,
+    note: str | None,
+    *,
+    token: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+    tokens: int | None = None,
+    cost_usd: float | None = None,
+) -> tuple[int, str]:
+    kind = plan.nodes[key].get("kind")
+    if kind == "subplan":
+        return 1, f"{key} is a subplan and completes automatically when its child sinks are done"
+    if kind == "gate":
+        return (
+            1,
+            f"{key} is a gate: generic delivery cannot complete it. Run `review-gate {key}`; a "
+            "launched review that passes delivers the gate with its receipt",
+        )
+    # The live claim is checked here, before the expensive checks, and again under the lock.
+    clear_plan_cache()
+    problem = Plan(plan.path).claim_problem(key, token)
+    if problem:
+        return 1, f"{problem}; nothing was delivered"
     if not link_resolves(link, plan.root):
         return 1, f"{link} does not resolve; nothing was delivered"
+
+    verify_ok, verify_ms, verify_err = run_verify(plan, key)
+    repo_rev = git_head_rev(plan.root)
+
     with locked(plan.root):
-        log_event(plan.root, {"event": "deliver", "node": key, "link": link, "note": note or ""})
+        clear_plan_cache()
+        fresh = Plan(plan.path)
+        problem = fresh.claim_problem(key, token)
+        if problem:
+            return (
+                1,
+                f"{problem}; the claim changed while {key} was being verified, so nothing was "
+                "delivered",
+            )
+        live = fresh.claims()[key]
+        claimed_agent = live.get("agent")
+        resolved_agent = (
+            agent
+            if (agent and agent != "unknown")
+            else (claimed_agent if claimed_agent and claimed_agent != "unknown" else None)
+        )
+        ev: dict[str, Any] = {
+            "event": "deliver",
+            "node": key,
+            "link": link,
+            "note": note or "",
+            "agent": resolved_agent,
+            "attempt": attempt_of(live),
+            "repo_rev": repo_rev,
+            "verify_ok": verify_ok,
+            "verify_ms": verify_ms,
+        }
+        if model is not None:
+            ev["model"] = model
+        if tokens is not None:
+            ev["tokens"] = int(tokens)
+        if cost_usd is not None:
+            ev["cost_usd"] = float(cost_usd)
+        log_event(plan.root, ev)
+
     plan = Plan(plan.path)
-    if not plan.delivered(key):
-        return 1, f"{key}: delivered {link}, but its verify fails, so it is not done"
+    plan._delivered[key] = bool(verify_ok)
+    if not verify_ok:
+        detail = f"\n{verify_err}" if verify_err else ""
+        return 1, f"{key}: delivered {link}, but its verify fails, so it is not done{detail}"
     lines = [f"delivered {key}: {link}"]
     if plan.is_sink(key):
         lines.append(f"waiting for {plan.owner}'s acceptance")
@@ -554,56 +1553,892 @@ def do_deliver(plan: Plan, key: str, link: str, note: str | None) -> tuple[int, 
     return 0, "\n".join(lines)
 
 
-def do_pushback(plan: Plan, key: str, by: str, reason: str) -> tuple[int, str]:
-    if by not in plan.nodes or key not in plan.nodes[by]["after"]:
-        return 1, f"{by} does not build on {key}; only a successor can push back"
-    with locked(plan.root):
-        log_event(plan.root, {"event": "pushback", "node": key, "by": by, "reason": reason})
-        for later in [by]:
-            if later in Plan(plan.path).claims():
-                log_event(plan.root, {"event": "release", "node": later,
-                                      "note": f"waiting on {key}: {reason}"})
-    return 0, f"{key} reopened by {by}: {reason}"
+def unrepaired_findings(
+    plan: Plan, gate: str, manifest: dict[str, Any] | None = None
+) -> list[dict]:
+    """Open findings whose reviewed work is byte-identical to when they were raised."""
+    open_, _ = plan.findings(gate)
+    if not open_:
+        return []
+    per, block = work_digests(manifest or plan.review_manifest(gate))
+    return [
+        f
+        for f in open_
+        if (per.get(f["node"]) if f.get("node") else block) == f["work_at_finding"]
+    ]
 
 
-def do_release(plan: Plan, key: str, note: str | None) -> tuple[int, str]:
+def do_pushback(
+    plan: Plan, key: str, by: str, reason: str, token: str | None = None
+) -> tuple[int, str]:
     with locked(plan.root):
-        log_event(plan.root, {"event": "release", "node": key, "note": note or ""})
-    return 0, f"released {key} undelivered"
+        clear_plan_cache()
+        plan = Plan(plan.path)
+        if by not in plan.nodes:
+            return 1, f"unknown downstream node {by!r}"
+        if key not in plan.nodes:
+            return 1, f"unknown target node {key!r}"
+        if key not in plan.ancestors(by):
+            return (
+                1,
+                f"{by} does not depend on {key} (directly or transitively); "
+                "only a downstream node can push back",
+            )
+        if plan.nodes[key].get("kind") == "subplan":
+            return 1, f"{key} is a subplan wrapper; push back specific leaf nodes in the child plan"
+        target = plan.latest_delivery(key)
+        if target is None:
+            return 1, f"{key} has no live delivery to push back"
+        # A pushback acts for the current attempt on `by`. A gate has no caller-held claim: it
+        # acts on an open finding, and only against work that finding was raised on, as reviewed.
+        if plan.nodes[by].get("kind") == "gate":
+            # The comparison is per node, so one finding on the block as a whole reopens each
+            # reviewed node that needs repair. A node delivered changed since the review, or one
+            # that review never covered, is newer than the finding and stays as it is.
+            per, _ = work_digests(plan.review_manifest(by))
+            covering = [f for f in plan.findings(by)[0] if finding_covers(f, key)]
+            backing = [
+                f
+                for f in covering
+                if per.get(key) and per[key] == (f.get("reviewed") or {}).get(key)
+            ]
+            if not backing:
+                why = (
+                    f"{key}'s delivered work has changed since "
+                    f"{', '.join(f['ref'] for f in covering)} was raised, so that finding no "
+                    f"longer reopens it; `review-gate {by}` reviews the changed work"
+                    if covering
+                    else f"no open finding of {by} covers {key}; `review-gate {by}` produces "
+                    "findings"
+                )
+                return (
+                    1,
+                    f"{by} is a gate: it pushes back {key} only on an open finding raised against "
+                    f"{key}'s current work, and {why}. Nothing was reopened",
+                )
+            authority: dict[str, Any] = {
+                "findings": [f["ref"] for f in backing],
+                "reviewed_work": per[key],
+            }
+        else:
+            problem = plan.claim_problem(by, token)
+            if problem:
+                return 1, f"pushback by {by} acts through its live claim: {problem}; nothing was reopened"
+            authority = {"attempt": attempt_of(plan.claims()[by])}
+        authority["delivery_attempt"] = attempt_of(target)
+
+        desc = plan.descendants(key)
+        anc_by = plan.ancestors(by)
+        intermediate = [m for m in plan.topo() if m in (desc & anc_by)]
+
+        log_event(
+            plan.root,
+            {"event": "pushback", "node": key, "by": by, "reason": reason, **authority},
+            refresh_dashboard=False,
+        )
+        cascaded: list[str] = []
+        for mid in intermediate:
+            if plan.nodes[mid].get("kind") != "subplan" and plan.latest_delivery(mid) is not None:
+                log_event(
+                    plan.root,
+                    {
+                        "event": "pushback",
+                        "node": mid,
+                        "by": by,
+                        "cascade_from": key,
+                        "reason": f"cascade from {key}: {reason}",
+                    },
+                    refresh_dashboard=False,
+                )
+                cascaded.append(mid)
+
+        live_claims = Plan(plan.path).claims()
+        release_targets: list[str] = []
+        for cand in [by, *[n for n in plan.topo() if n in desc]]:
+            if cand in live_claims and cand not in release_targets:
+                release_targets.append(cand)
+        for later in release_targets:
+            log_event(
+                plan.root,
+                {
+                    "event": "release",
+                    "node": later,
+                    "note": f"waiting on {key}: {reason}",
+                    "attempt": attempt_of(live_claims[later]),
+                    "via": "pushback",
+                },
+                refresh_dashboard=False,
+            )
+        write_static_dashboard(plan.path)
+
+    msg = f"{key} reopened by {by}: {reason}"
+    if cascaded:
+        msg += f" (cascaded to: {', '.join(cascaded)})"
+    return 0, msg
+
+
+def do_release(
+    plan: Plan,
+    key: str,
+    note: str | None,
+    *,
+    token: str | None = None,
+    attempt: str | None = None,
+) -> tuple[int, str]:
+    """End the live claim. Its holder passes the token; a dispatcher recovering a claim whose
+    holder is gone names the live attempt id. Either way an outdated identity is refused."""
+    with locked(plan.root):
+        clear_plan_cache()
+        fresh = Plan(plan.path)
+        live = fresh.claims().get(key)
+        if live is None:
+            return 1, f"{key} is not claimed; nothing was released"
+        live_attempt = attempt_of(live)
+        if token:
+            problem = fresh.claim_problem(key, token)
+            if problem:
+                return 1, f"{problem}; nothing was released"
+            via = "token"
+        elif attempt:
+            if attempt != live_attempt:
+                return (
+                    1,
+                    f"attempt {attempt} is not the live claim on {key}; another attempt holds it "
+                    "and nothing was released",
+                )
+            via = "attempt"
+        else:
+            return (
+                1,
+                f"release needs the claim's --token, or --attempt <id> when a dispatcher recovers "
+                f"a claim whose holder is gone (`show` lists attempt ids); nothing was released",
+            )
+        log_event(
+            plan.root,
+            {"event": "release", "node": key, "note": note or "", "attempt": live_attempt, "via": via},
+        )
+    return 0, f"released {key} undelivered (attempt {live_attempt})"
 
 
 def do_review(plan: Plan) -> tuple[int, str]:
-    waiting = [k for k in plan.topo()
-               if plan.is_sink(k) and plan.delivered(k) and not plan.accepted(k)]
+    waiting = [
+        k
+        for k in plan.topo()
+        if plan.is_sink(k)
+        and plan.nodes[k].get("kind") != "subplan"
+        and plan.delivered(k)
+        and not plan.accepted(k)
+    ]
     if not waiting:
         return 0, "nothing waiting for acceptance"
-    return 0, "\n".join(f"{describe(plan, k)}\n  {(plan.latest_delivery(k) or {}).get('link')}"
-                        for k in waiting)
+    lines: list[str] = []
+    for k in waiting:
+        delivery = plan.latest_delivery(k) or {}
+        shown = attempt_of(delivery)
+        lines += [
+            describe(plan, k),
+            f"  {delivery.get('link')}",
+            f"  delivery attempt {shown}; {plan.owner} decides, on the CLI:",
+            f"    accept {k} --attempt {shown}",
+            f"    send-back {k} --attempt {shown} --reason \"<what is wrong>\"",
+        ]
+    return 0, "\n".join(lines)
 
 
-def do_accept(plan: Plan, key: str) -> tuple[int, str]:
+def do_accept(plan: Plan, key: str, attempt: str | None = None) -> tuple[int, str]:
+    """The owner accepts a delivered outcome (people only). `attempt`, when given, names the
+    delivery that was shown: a different current delivery is not accepted in its place."""
     if not plan.is_sink(key):
         return 1, f"{key} is not an outcome; its successors accept it by building on it"
+    if plan.nodes[key].get("kind") == "subplan":
+        return 1, f"{key} is a subplan sink; accept the outcomes in its child plan instead"
     if not plan.delivered(key):
         return 1, f"{key} has no deliverable that resolves; nothing to accept"
     with locked(plan.root):
-        log_event(plan.root, {"event": "accept", "node": key, "by": plan.owner})
-    return 0, f"accepted {key}"
+        clear_plan_cache()
+        delivery = Plan(plan.path).latest_delivery(key)
+        if delivery is None:
+            return 1, f"{key} was reopened and has no live delivery; nothing was accepted"
+        shown = attempt_of(delivery)
+        if attempt and attempt != shown:
+            return (
+                1,
+                f"attempt {attempt} is not {key}'s current delivery (attempt {shown}): a "
+                "different result is delivered than the one named, so nothing was accepted",
+            )
+        log_event(
+            plan.root,
+            {"event": "accept", "node": key, "by": plan.owner, "delivery_attempt": shown},
+        )
+    return 0, f"accepted {key} (delivery attempt {shown})"
+
+
+def do_send_back(
+    plan: Plan, key: str, attempt: str | None, reason: str | None, link: str | None = None
+) -> tuple[int, str]:
+    """The owner sends a delivered outcome back for rework (people only; not on MCP).
+
+    It names the attempt whose delivery was shown, so a send-back that arrives after a newer
+    result was delivered reopens nothing. It reopens the outcome only. Affected predecessors are
+    reopened from there by the executor: through the outcome's next claim, or, for a gate,
+    through the finding this records against the block as it was shown.
+    """
+    node = plan.nodes[key]
+    if node.get("kind") == "subplan":
+        return 1, f"{key} is a subplan sink; send back the outcomes in its child plan instead"
+    if not plan.is_sink(key):
+        return (
+            1,
+            f"{key} is not an outcome; a downstream node's claim or a gate finding pushes it back",
+        )
+    if not (reason or "").strip():
+        return 1, "send-back needs --reason: the owner's words on what is wrong"
+    if not attempt:
+        return 1, "send-back needs --attempt: the delivery that was shown (`review` lists it)"
+    if link and not link_resolves(link, plan.root):
+        return 1, f"evidence {link!r} does not resolve; nothing was reopened"
+    is_gate = node.get("kind") == "gate"
+    with locked(plan.root):
+        clear_plan_cache()
+        fresh = Plan(plan.path)
+        delivery = fresh.latest_delivery(key)
+        if delivery is None:
+            return (
+                1,
+                f"{key} has no live delivery: it was already sent back or reopened, so nothing "
+                "changed",
+            )
+        shown = attempt_of(delivery)
+        if attempt != shown:
+            return (
+                1,
+                f"attempt {attempt} is not {key}'s current delivery (attempt {shown}): a newer "
+                "result replaced the one named, so nothing was reopened",
+            )
+        if fresh.accepted(key):
+            return (
+                1,
+                f"{key} is accepted and its acceptance stands; add follow-up work with "
+                f"`add <id> --after {key}` instead. Nothing was reopened",
+            )
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        ref = f"send-back-{key}-{stamp}-{shown[:6]}"
+        event: dict[str, Any] = {
+            "event": "pushback",
+            "node": key,
+            "by": fresh.owner,
+            "via": "send-back",
+            "send_back": ref,
+            "delivery_attempt": shown,
+            "delivery_at": delivery.get("at"),
+            "reason": (reason or "").strip(),
+        }
+        if link:
+            event["evidence"] = link
+            event["evidence_identity"] = fingerprint(link, plan.root)
+        if is_gate:
+            event["work"], event["block_work"] = work_digests(fresh.review_manifest(key))
+        log_event(plan.root, event)
+    lines = [f"{key} sent back by {fresh.owner} (delivery attempt {shown}): {event['reason']}"]
+    if is_gate:
+        lines.append(
+            f"recorded as finding {ref}#PO on the block: `pushback <node> --by {key} --reason "
+            f"\"...\"` reopens each reviewed node that needs repair, and `review-gate {key}` runs "
+            "once that work has changed"
+        )
+    else:
+        lines.append(
+            f"{key} is open again: claim it to rework it. If the defect is upstream, that claim's "
+            f"token reopens the predecessor with `pushback <ancestor> --by {key} --token <token> "
+            "--reason \"...\"`, which cascades through the nodes and gates in between"
+        )
+    return 0, "\n".join(lines)
+
+
+# --- launched gate reviews ---------------------------------------------------
+
+REVIEW_DEFAULTS: dict[str, Any] = {
+    "model": "claude-fable-5-2",
+    "effort": "high",
+    "max_turns": 20,
+    "max_budget_usd": 3.0,
+    "timeout_s": 900.0,
+}
+RESOLUTIONS = ("repaired", "invalid", "requirement-change")
+VERDICT_BLOCK_RE = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
+REVIEW_SYSTEM_PROMPT = (
+    "You are an independent reviewer launched by the work-dag engine for one gate. You did not "
+    "build this work. Your tools are read-only (Read, Grep, Glob): inspect the actual files, "
+    "never a summary of them, and do not praise. For each claim, say whether you observed it "
+    "directly or could not establish it; a claim you could not establish is never reported as "
+    "verified."
+)
+
+
+def _council():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import council
+
+    return council
+
+
+def default_review_launcher(**kwargs: Any) -> dict[str, Any]:
+    """The existing council seam: one read-only session whose tools are fixed in council.py."""
+    return _council().launch_review(**kwargs)
+
+
+def parse_verdict(
+    text: str, review_id: str, reviewable: list[str]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The reviewer's verdict, or why its output is not a well-formed one."""
+    blocks = VERDICT_BLOCK_RE.findall(text or "")
+    if not blocks:
+        return None, "no fenced json verdict block"
+    try:
+        doc = json.loads(blocks[-1])
+    except json.JSONDecodeError as exc:
+        return None, f"verdict block is not valid JSON ({exc.msg})"
+    if not isinstance(doc, dict):
+        return None, "verdict block is not a JSON object"
+    if doc.get("review") != review_id:
+        return None, f"verdict names review {doc.get('review')!r}, not {review_id!r}"
+    verdict, findings = doc.get("verdict"), doc.get("findings")
+    if verdict not in ("pass", "findings"):
+        return None, f"verdict must be 'pass' or 'findings', not {verdict!r}"
+    if not isinstance(findings, list):
+        return None, "findings must be a list"
+    if verdict == "pass" and findings:
+        return None, "a pass verdict cannot carry findings"
+    if verdict == "findings" and not findings:
+        return None, "a findings verdict needs at least one finding"
+    clean: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(findings, 1):
+        if not isinstance(item, dict):
+            return None, f"finding {idx} is not an object"
+        fid = item.get("id")
+        if not isinstance(fid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", fid) or fid in seen:
+            return None, f"finding {idx} needs a unique short id"
+        seen.add(fid)
+        node = item.get("node")
+        if node is not None and node not in reviewable:
+            return None, f"finding {fid} names {node!r}, which is not a node under review"
+        entry: dict[str, Any] = {"id": fid, "node": node}
+        for field in ("criterion", "evidence", "summary"):
+            value = item.get(field)
+            if not isinstance(value, str) or not value.strip():
+                return None, f"finding {fid} is missing {field}"
+            entry[field] = value.strip()
+        clean.append(entry)
+    unverified = doc.get("not_established") or []
+    if not isinstance(unverified, list) or not all(isinstance(x, str) for x in unverified):
+        return None, "not_established must be a list of strings"
+    return {"verdict": verdict, "findings": clean, "not_established": unverified}, None
+
+
+def build_review_prompt(
+    plan: Plan,
+    key: str,
+    manifest: dict[str, Any],
+    review_id: str,
+    open_findings: list[dict],
+    resolved_findings: list[dict],
+) -> str:
+    def shown(fp: dict[str, Any] | None) -> str:
+        if not fp:
+            return "none delivered"
+        where = fp.get("path") or fp.get("ref")
+        if fp.get("sha256"):
+            return f"{where} ({fp['type']}, sha256 {fp['sha256'][:12]})"
+        if fp.get("type") == "missing":
+            return f"{where} (absent: the path does not exist)"
+        return f"{where} ({fp['type']}; NOT COVERED by this review: {fp.get('unpinned')})"
+
+    gate = manifest["gate"]
+    out = [
+        f"# Gate review `{review_id}`",
+        "",
+        f"Gate `{key}` of plan `{plan.path}`: {gate['title']}",
+        f"Gate criterion: {str(gate['done_when']).strip()}",
+    ]
+    if gate.get("brief"):
+        out.append(f"Gate context: {str(gate['brief']).strip()}")
+    out += [
+        "",
+        "The engine derived every input below from the plan and its delivery log. Review these.",
+        "",
+        "## Work under review",
+    ]
+    for n in manifest["work"]:
+        delivery = n["delivery"] or {}
+        out += [
+            f"### `{n['node']}` ({n['kind']}): {n['title']}",
+            f"- Done when: {str(n['done_when']).strip()}",
+        ]
+        if n.get("brief"):
+            out.append(f"- Context: {str(n['brief']).strip()}")
+        if n["implements"] or n["contracts"]:
+            out.append(
+                f"- Implements: {', '.join(n['implements']) or 'none'}; "
+                f"contracts: {', '.join(n['contracts']) or 'none'}"
+            )
+        if n.get("verify"):
+            out.append(
+                f"- Engine check at delivery: `{n['verify']}` "
+                f"(verify_ok={delivery.get('verify_ok')}; you cannot rerun it)"
+            )
+        out.append(f"- Deliverable: {shown(n['link'])}")
+        out += [f"- Declared file: {shown(f)}" for f in n["declared_files"]]
+    if manifest["documents"]:
+        out += ["", "## Reference documents"]
+        out += [f"- {name}: {shown(fp)}" for name, fp in manifest["documents"].items()]
+    if manifest["boundaries"]:
+        out += ["", "## Already gated or external (context, not under review)"]
+        for b in manifest["boundaries"]:
+            label = b.get("node") or b.get("ref")
+            detail = shown(b["link"]) if b.get("link") else f"done={b.get('done')}"
+            out.append(f"- `{label}`: {detail}")
+    if open_findings or resolved_findings:
+        out += ["", "## Earlier findings on this gate"]
+        out += [
+            f"- `{f['ref']}` on {f.get('node') or 'the block'}: {f['summary']} "
+            f"(criterion: {f['criterion']}; evidence: {f['evidence']}). Open: the work changed "
+            "since. Check whether the defect is actually repaired, or whether the delivered work "
+            "now carries evidence that the finding was wrong. An argument without evidence leaves "
+            "it a finding."
+            for f in open_findings
+        ]
+        out += [
+            f"- `{f['ref']}` on {f.get('node') or 'the block'}: {f['summary']} Resolved by "
+            f"{f.get('by')} as {f.get('resolution')}: {f.get('reason')} (evidence: "
+            f"{f.get('evidence')}). Raise it again only on new evidence."
+            for f in resolved_findings
+        ]
+    out += [
+        "",
+        "## What to decide",
+        "For every node under review, decide from the files themselves whether its deliverable and "
+        "declared files meet its \"Done when\" and what it implements, and whether the nodes fit "
+        "together where one relies on another. An earlier finding that is still present is a "
+        "finding again. If a criterion that later work depends on cannot be established with "
+        "read-only tools, report it as a finding whose evidence starts with \"not established:\". "
+        "An input marked NOT COVERED has no content identity and you may be unable to open it: "
+        "rest no conclusion on it, and treat a criterion that depends on it as not established.",
+        "",
+        "## Verdict",
+        "End your reply with one fenced json block of this shape, and nothing after it:",
+        "",
+        "```json",
+        json.dumps(
+            {
+                "review": review_id,
+                "verdict": "pass | findings",
+                "findings": [
+                    {
+                        "id": "F1",
+                        "node": "<a node id under review, or null for the block as a whole>",
+                        "criterion": "<the done_when, contract, REQ/GAP id or invariant violated>",
+                        "evidence": "<file:line or the exact observation>",
+                        "summary": "<the defect in one sentence>",
+                    }
+                ],
+                "not_established": ["<a lesser claim you could not check>"],
+            },
+            indent=2,
+        ),
+        "```",
+        "",
+        "`pass` requires an empty findings list. `findings` requires at least one finding.",
+    ]
+    return "\n".join(out)
+
+
+def review_refusal(plan: Plan, key: str) -> tuple[str | None, dict[str, Any] | None]:
+    """Why no review of this gate may start now; otherwise the manifest it would inspect."""
+    claim = plan.claims().get(key)
+    if claim:
+        return (
+            f"{key} is already under review (attempt {attempt_of(claim)} by {claim.get('agent')}); "
+            "a dispatcher recovers a dead review with `release --attempt`",
+            None,
+        )
+    if not plan.ready(key):
+        return f"{key} is not ready ({plan.state(key)})", None
+    manifest = plan.review_manifest(key)
+    undone = [
+        n["node"]
+        for n in manifest["work"] + manifest["boundaries"]
+        if n.get("node") and not plan.done(n["node"])
+    ]
+    if undone:
+        return f"{key} cannot be reviewed while part of its block is reopened: {', '.join(undone)}", None
+    blocking, _ = identity_gaps(manifest)
+    if blocking:
+        listed = "\n".join(f"- {item}" for item in blocking)
+        return (
+            f"{key} has inputs with no content identity, so no review was launched: a pass could "
+            f"not say which bytes it refers to.\n{listed}\n"
+            "Save what the reviewer should read as a local file or directory and list it under "
+            "that node's `files` in plan.yaml; narrow a declared tree to the paths the node wrote.",
+            None,
+        )
+    stuck = unrepaired_findings(plan, key, manifest)
+    if stuck:
+        listed = "\n".join(
+            f"- {f['ref']} on {f.get('node') or 'the block'}: {f['summary']}" for f in stuck
+        )
+        return (
+            f"{key} has findings whose reviewed work is unchanged, so no review was launched:\n"
+            f"{listed}\n"
+            f"Reopen each node that needs repair with `pushback <node> --by {key} --reason ...` "
+            "(a finding on the block covers every node it reviewed) and redeliver it changed. A "
+            "finding you can show to be wrong is answered the same way: redeliver the node with "
+            f"the evidence added, and the next review decides. Otherwise {plan.owner} closes it "
+            f"with `resolve-finding {key} --finding <ref> ...`. Asking again does not clear a "
+            "finding.",
+            None,
+        )
+    return None, manifest
+
+
+def do_review_gate(
+    plan: Plan, key: str, *, launcher: Any = None, **overrides: Any
+) -> tuple[int, str]:
+    """Complete a gate only as the side effect of a launched, read-only review.
+
+    The engine derives the inputs, claims the gate for this run, launches the reviewer, and then,
+    under the lock, requires a successful terminal result, a well-formed verdict, the same live
+    claim and unchanged inputs. Every run leaves a receipt and a `review` event; only `pass`
+    delivers the gate, and only `findings` counts against the work.
+    """
+    if plan.nodes[key].get("kind") != "gate":
+        return 1, f"{key} is not a gate; review-gate reviews gate nodes"
+    settings = {**REVIEW_DEFAULTS, **{k: v for k, v in overrides.items() if v is not None}}
+    if set(settings) - set(REVIEW_DEFAULTS):
+        return 1, f"unknown review setting(s): {', '.join(sorted(set(settings) - set(REVIEW_DEFAULTS)))}"
+    council = _council()
+    root = plan.root
+    clear_plan_cache()
+    problem, _ = review_refusal(Plan(plan.path), key)
+    if problem:
+        return 1, problem
+    verify_ok, verify_ms, verify_err = run_verify(plan, key)
+    if not verify_ok:
+        return 1, f"{key}: the gate's own verify fails, so no review was launched\n{verify_err}".rstrip()
+
+    agent = f"launched-review:{settings['model']}"
+    with locked(root):
+        clear_plan_cache()
+        fresh = Plan(plan.path)
+        problem, manifest = review_refusal(fresh, key)
+        if problem or manifest is None:
+            return 1, problem or f"{key} cannot be reviewed"
+        open_before, resolved_before = fresh.findings(key)
+        # The token is discarded: this process alone holds the review's claim, by its hash.
+        _, attempt, digest = new_attempt()
+        started = datetime.now(timezone.utc)
+        review_id = f"review-{key}-{started.strftime('%Y%m%dT%H%M%SZ')}-{attempt[:6]}"
+        log_event(
+            root,
+            {
+                "event": "claim",
+                "node": key,
+                "agent": agent,
+                "attempt": attempt,
+                "token_sha256": digest,
+                "review": review_id,
+            },
+        )
+
+    inputs_digest = canonical_digest(manifest)
+    _, uncovered = identity_gaps(manifest)
+    reviewable = [n["node"] for n in manifest["work"]]
+    prompt = build_review_prompt(fresh, key, manifest, review_id, open_before, resolved_before)
+    pinned = [n["link"] for n in manifest["work"] if n["link"]]
+    pinned += [f for n in manifest["work"] for f in n["declared_files"]]
+    add_dirs = sorted(
+        {str(root)}
+        | {
+            fp["path"] if fp["type"] == "dir" else str(Path(fp["path"]).parent)
+            for fp in pinned
+            if fp.get("path") and fp["type"] in {"file", "dir"}
+        }
+    )
+    interrupted: BaseException | None = None
+    try:
+        run = (launcher or default_review_launcher)(
+            prompt=prompt,
+            system_prompt=REVIEW_SYSTEM_PROMPT,
+            model=settings["model"],
+            effort=settings["effort"],
+            max_turns=settings["max_turns"],
+            max_budget_usd=settings["max_budget_usd"],
+            timeout_s=settings["timeout_s"],
+            cwd=str(git_toplevel(root) or root),
+            add_dirs=add_dirs,
+        )
+    except BaseException as exc:  # a failed launch is an incomplete review, never a pass
+        run = {"text": "", "meta": {}, "caught_error": f"launcher raised {type(exc).__name__}: {exc}"}
+        if not isinstance(exc, Exception):
+            interrupted = exc
+    failure = council.terminal_failure(run)
+    if not isinstance(run, dict):
+        run = {"text": "", "meta": {}}
+    meta = run.get("meta") if isinstance(run.get("meta"), dict) else {}
+    text = str(run.get("text") or "")
+    verdict, malformed = (None, None) if failure else parse_verdict(text, review_id, reviewable)
+
+    receipts = root / ".receipts"
+    receipt_path = receipts / f"{review_id}.json"
+    with locked(root):
+        clear_plan_cache()
+        current = Plan(plan.path)
+        live = current.claims().get(key)
+        claim_live = bool(live) and live.get("token_sha256") == digest
+        changed = changed_inputs(manifest, current.review_manifest(key))
+        if failure:
+            outcome, reason = "incomplete", failure
+        elif malformed or verdict is None:
+            outcome, reason = "incomplete", f"malformed verdict: {malformed}"
+        elif not claim_live:
+            outcome, reason = "stale", "the review's claim on the gate was released or replaced while it ran"
+        elif changed:
+            outcome, reason = "stale", f"reviewed inputs changed while the review ran: {', '.join(changed)}"
+        else:
+            outcome, reason = verdict["verdict"], ""
+        per, block = work_digests(manifest)
+        findings = verdict["findings"] if verdict and outcome == "findings" else []
+        closes = [f["ref"] for f in open_before] if outcome == "pass" else []
+        cost = meta.get("total_cost_usd")
+        usage = meta.get("usage") if isinstance(meta.get("usage"), dict) else {}
+        used = sum(
+            v
+            for name in (
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+                "output_tokens",
+            )
+            if isinstance((v := usage.get(name)), int)
+        )
+        receipts.mkdir(exist_ok=True)
+        (receipts / f"{review_id}.md").write_text(text + "\n", encoding="utf-8")
+        receipt = {
+            "schema": "work-dag.review-receipt.v1",
+            "review": review_id,
+            "gate": key,
+            "plan": str(plan.path),
+            "attempt": attempt,
+            "outcome": outcome,
+            "reason": reason,
+            "claim_live_at_completion": claim_live,
+            "inputs_changed_during_review": changed,
+            "uncovered_inputs": uncovered,
+            "started_at": started.isoformat(timespec="seconds"),
+            "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "repo_rev": git_head_rev(root),
+            "launcher": {**settings, "tools": run.get("tools"), "credential_ref": run.get("credential_ref")},
+            "terminal": {
+                **{
+                    name: meta.get(name)
+                    for name in (
+                        "subtype",
+                        "is_error",
+                        "stop_reason",
+                        "terminal_reason",
+                        "session_id",
+                        "num_turns",
+                        "duration_ms",
+                        "total_cost_usd",
+                        "usage",
+                        "model_usage",
+                        "errors",
+                    )
+                },
+                "caught_error": run.get("caught_error"),
+                "timed_out": bool(run.get("timed_out")),
+                "wall_ms": run.get("wall_ms"),
+                "failure": failure,
+            },
+            "inputs_digest": inputs_digest,
+            "inputs": manifest,
+            "work": per,
+            "block_work": block,
+            "verdict": verdict,
+            "malformed_verdict": malformed,
+            "closes": closes,
+            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            "prompt": prompt,
+            "output_markdown": str(receipts / f"{review_id}.md"),
+        }
+        receipt_path.write_text(
+            json.dumps(receipt, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8"
+        )
+        log_event(
+            root,
+            {
+                "event": "review",
+                "node": key,
+                "review": review_id,
+                "attempt": attempt,
+                "outcome": outcome,
+                "reason": reason,
+                "inputs_digest": inputs_digest,
+                "work": per,
+                "block_work": block,
+                "findings": findings,
+                "closes": closes,
+                "uncovered": uncovered,
+                "receipt": str(receipt_path),
+                "receipt_sha256": sha256_file(receipt_path),
+                "model": settings["model"],
+                "session_id": meta.get("session_id"),
+                "cost_usd": cost if isinstance(cost, (int, float)) else None,
+            },
+            refresh_dashboard=False,
+        )
+        # Only the attempt that still holds the gate may end its claim.
+        if claim_live and outcome == "pass":
+            ev: dict[str, Any] = {
+                "event": "deliver",
+                "node": key,
+                "link": str(receipt_path),
+                "note": f"launched review {review_id}: pass",
+                "agent": agent,
+                "attempt": attempt,
+                "review": review_id,
+                "repo_rev": git_head_rev(root),
+                "verify_ok": True,
+                "verify_ms": verify_ms,
+                "model": settings["model"],
+            }
+            if used:
+                ev["tokens"] = used
+            if isinstance(cost, (int, float)):
+                ev["cost_usd"] = float(cost)
+            log_event(root, ev, refresh_dashboard=False)
+        elif claim_live:
+            log_event(
+                root,
+                {
+                    "event": "release",
+                    "node": key,
+                    "note": f"review {review_id}: {outcome}",
+                    "attempt": attempt,
+                    "via": "review",
+                },
+                refresh_dashboard=False,
+            )
+        write_static_dashboard(plan.path)
+    if interrupted is not None:
+        raise interrupted
+
+    tail = f"Receipt: {receipt_path}"
+    if outcome == "pass":
+        done = Plan(plan.path)
+        lines = [f"{key}: review {review_id} passed; the gate is delivered with its receipt"]
+        if closes:
+            lines.append(f"closed by changed work and this pass: {', '.join(closes)}")
+        if uncovered:
+            lines.append(
+                "not covered by this pass (no content identity): " + "; ".join(uncovered)
+            )
+        if verdict and verdict["not_established"]:
+            lines.append(f"not established by the reviewer: {'; '.join(verdict['not_established'])}")
+        if done.is_sink(key):
+            lines.append(f"waiting for {done.owner}'s acceptance")
+        lines += [f"now ready: {describe(done, s)}" for s in done.successors()[key] if done.ready(s)]
+        return 0, "\n".join(lines + [tail])
+    if outcome == "findings":
+        lines = [f"{key}: review {review_id} reported {len(findings)} finding(s); the gate stays open"]
+        lines += [
+            f"- {review_id}#{f['id']} on {f['node'] or 'the block'}: {f['summary']} "
+            f"(criterion: {f['criterion']}; evidence: {f['evidence']})"
+            for f in findings
+        ]
+        lines.append(
+            "A finding stays open until its work changes and a later review passes, or "
+            f"{plan.owner} resolves it on evidence."
+        )
+        return 1, "\n".join(lines + [tail])
+    if outcome == "stale":
+        return 1, (
+            f"{key}: review {review_id} is stale ({reason}); its verdict does not certify the "
+            f"current work and the gate stays open\n{tail}"
+        )
+    return 1, (
+        f"{key}: review {review_id} is incomplete ({reason}); it neither passes nor counts "
+        f"against the work\n{tail}"
+    )
+
+
+def do_resolve_finding(
+    plan: Plan, key: str, finding: str, resolution: str, link: str | None, reason: str | None
+) -> tuple[int, str]:
+    """The owner closes a review finding on evidence (people only; not on MCP)."""
+    if plan.nodes[key].get("kind") != "gate":
+        return 1, f"{key} is not a gate; findings belong to gates"
+    if resolution not in RESOLUTIONS:
+        return 1, f"--resolution must be one of {', '.join(RESOLUTIONS)}"
+    if not (reason or "").strip():
+        return 1, "a resolution needs --reason: what the evidence shows"
+    if not link or not link_resolves(link, plan.root):
+        return 1, f"evidence {link!r} does not resolve; a finding closes on evidence, not argument"
+    with locked(plan.root):
+        clear_plan_cache()
+        fresh = Plan(plan.path)
+        matches = [
+            f
+            for f in fresh.findings(key)[0]
+            if f["ref"] == finding or f["ref"].endswith(f"#{finding}")
+        ]
+        if len(matches) != 1:
+            return 1, f"{finding!r} matches {len(matches)} open finding(s) on {key}; nothing was resolved"
+        ref = matches[0]["ref"]
+        log_event(
+            plan.root,
+            {
+                "event": "finding_resolved",
+                "node": key,
+                "finding": ref,
+                "resolution": resolution,
+                "evidence": link,
+                "evidence_identity": fingerprint(link, plan.root),
+                "reason": (reason or "").strip(),
+                "by": fresh.owner,
+            },
+        )
+    return 0, f"{ref} resolved as {resolution} by {fresh.owner}"
 
 
 def do_add(path: Path, key: str, fields: dict) -> tuple[int, str]:
     root = path.resolve().parent
     with locked(root):
+        clear_plan_cache()
         plan = Plan(path)
         if key in plan.nodes:
             return 1, f"node {key!r} already exists"
-        node = {"title": fields.get("title"), "kind": fields.get("kind") or "task",
-                "done_when": fields.get("done_when"), "after": list(fields.get("after") or [])}
-        for optional in ("verify", "owner", "brief"):
+        node: dict[str, Any] = {
+            "title": fields.get("title"),
+            "kind": fields.get("kind") or "task",
+            "done_when": fields.get("done_when"),
+            "after": list(fields.get("after") or []),
+        }
+        for optional in ("verify", "owner", "brief", "subplan"):
             if fields.get(optional):
                 node[optional] = fields[optional]
+        for list_field in ("files", "implements", "contracts"):
+            if fields.get(list_field):
+                node[list_field] = list(fields[list_field])
         plan.data.setdefault("nodes", {})[key] = node
         plan.nodes = plan.data["nodes"]
+        for node_obj in plan.nodes.values():
+            node_obj.setdefault("after", [])
+            node_obj.setdefault("files", [])
+            node_obj.setdefault("implements", [])
+            node_obj.setdefault("contracts", [])
         for later in fields.get("before") or []:
             if later in plan.nodes:
                 plan.nodes[later].setdefault("after", []).append(key)
@@ -614,19 +2449,62 @@ def do_add(path: Path, key: str, fields: dict) -> tuple[int, str]:
     return 0, f"added {describe(plan, key)}"
 
 
-VERBS_WITH_ID = {"brief", "claim", "deliver", "pushback", "release", "accept", "add"}
+VERBS_WITH_ID = {
+    "brief",
+    "claim",
+    "deliver",
+    "pushback",
+    "release",
+    "accept",
+    "send-back",
+    "add",
+    "review-gate",
+    "resolve-finding",
+}
+ALL_VERBS = [
+    "check",
+    "ready",
+    "show",
+    "brief",
+    "claim",
+    "deliver",
+    "pushback",
+    "release",
+    "review",
+    "accept",
+    "send-back",
+    "review-gate",
+    "resolve-finding",
+    "add",
+    "export-artifact",
+    "sync-portal",
+]
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("plan", type=Path)
-    parser.add_argument("verb", choices=["check", "ready", "show", "brief", "claim", "deliver",
-                                         "pushback", "release", "review", "accept", "add"])
+    parser.add_argument("verb", choices=ALL_VERBS)
     parser.add_argument("id", nargs="?")
     parser.add_argument("--agent", default="unknown")
     parser.add_argument("--link")
     parser.add_argument("--note")
+    parser.add_argument("--token", help="the claim token printed by claim")
+    parser.add_argument(
+        "--attempt",
+        help="live attempt id (recovery release), or the delivery attempt shown (accept, send-back)",
+    )
+    parser.add_argument("--finding")
+    parser.add_argument("--resolution", choices=RESOLUTIONS)
+    parser.add_argument("--effort", choices=["low", "medium", "high", "max"])
+    parser.add_argument("--max-turns", type=int)
+    parser.add_argument("--max-budget-usd", type=float)
+    parser.add_argument("--timeout", type=float, help="review wall-clock limit in seconds")
+    parser.add_argument("--model")
+    parser.add_argument("--tokens", type=int)
+    parser.add_argument("--cost", type=float)
     parser.add_argument("--by")
     parser.add_argument("--reason")
     parser.add_argument("--title")
@@ -635,21 +2513,51 @@ def main() -> int:
     parser.add_argument("--verify")
     parser.add_argument("--owner")
     parser.add_argument("--brief")
+    parser.add_argument("--subplan")
+    parser.add_argument("--files", nargs="*", default=[])
+    parser.add_argument("--implements", nargs="*", default=[])
+    parser.add_argument("--contracts", nargs="*", default=[])
     parser.add_argument("--after", nargs="*", default=[])
     parser.add_argument("--before", nargs="*", default=[])
+    parser.add_argument("--slug")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--portal-dir", type=Path)
+    parser.add_argument("--validate-only", action="store_true")
+    parser.add_argument("--actor", default="carbon")
     args = parser.parse_args()
 
+    clear_plan_cache()
     if args.verb in VERBS_WITH_ID and not args.id:
         parser.error(f"{args.verb} needs a node id")
-    if args.verb == "deliver" and not args.link:
-        parser.error("deliver needs --link")
+    if args.verb == "deliver" and not (args.link and args.token):
+        parser.error("deliver needs --link and the claim's --token")
+    if args.verb == "resolve-finding" and not (
+        args.finding and args.resolution and args.link and args.reason
+    ):
+        parser.error("resolve-finding needs --finding, --resolution, --link (evidence) and --reason")
     if args.verb == "pushback" and not (args.by and args.reason):
         parser.error("pushback needs --by and --reason")
+    if args.verb == "send-back" and not (args.attempt and args.reason):
+        parser.error("send-back needs --attempt (the delivery shown; `review` lists it) and --reason")
     if args.verb == "add":
-        code, text = do_add(args.plan, args.id, {
-            "title": args.title, "kind": args.kind, "done_when": args.done_when,
-            "verify": args.verify, "owner": args.owner, "brief": args.brief,
-            "after": args.after, "before": args.before})
+        code, text = do_add(
+            args.plan,
+            args.id,
+            {
+                "title": args.title,
+                "kind": args.kind,
+                "done_when": args.done_when,
+                "verify": args.verify,
+                "owner": args.owner,
+                "brief": args.brief,
+                "subplan": args.subplan,
+                "files": args.files,
+                "implements": args.implements,
+                "contracts": args.contracts,
+                "after": args.after,
+                "before": args.before,
+            },
+        )
     else:
         plan = Plan(args.plan)
         if args.verb != "check":
@@ -659,18 +2567,62 @@ def main() -> int:
             if args.id and args.id not in plan.nodes:
                 print(f"unknown node {args.id!r}", file=sys.stderr)
                 return 2
-        code, text = {
-            "check": lambda: do_check(plan),
-            "ready": lambda: do_ready(plan),
-            "show": lambda: do_show(plan),
-            "brief": lambda: do_brief(plan, args.id),
-            "claim": lambda: do_claim(plan, args.id, args.agent),
-            "deliver": lambda: do_deliver(plan, args.id, args.link, args.note),
-            "pushback": lambda: do_pushback(plan, args.id, args.by, args.reason),
-            "release": lambda: do_release(plan, args.id, args.note),
-            "review": lambda: do_review(plan),
-            "accept": lambda: do_accept(plan, args.id),
-        }[args.verb]()
+        if args.verb in {"export-artifact", "sync-portal"}:
+            import portal_export
+
+            if args.verb == "export-artifact":
+                code, text = portal_export.do_export_artifact(
+                    plan, slug=args.slug, output=args.output
+                )
+            else:
+                code, text = portal_export.do_sync_portal(
+                    plan,
+                    slug=args.slug,
+                    output=args.output,
+                    portal_dir=args.portal_dir,
+                    validate_only=args.validate_only,
+                    actor=args.actor,
+                )
+        else:
+            code, text = {
+                "check": lambda: do_check(plan),
+                "ready": lambda: do_ready(plan),
+                "show": lambda: do_show(plan),
+                "brief": lambda: do_brief(plan, args.id),
+                "claim": lambda: do_claim(plan, args.id, args.agent),
+                "deliver": lambda: do_deliver(
+                    plan,
+                    args.id,
+                    args.link,
+                    args.note,
+                    token=args.token,
+                    agent=args.agent,
+                    model=args.model,
+                    tokens=args.tokens,
+                    cost_usd=args.cost,
+                ),
+                "pushback": lambda: do_pushback(plan, args.id, args.by, args.reason, args.token),
+                "release": lambda: do_release(
+                    plan, args.id, args.note, token=args.token, attempt=args.attempt
+                ),
+                "review-gate": lambda: do_review_gate(
+                    plan,
+                    args.id,
+                    model=args.model,
+                    effort=args.effort,
+                    max_turns=args.max_turns,
+                    max_budget_usd=args.max_budget_usd,
+                    timeout_s=args.timeout,
+                ),
+                "resolve-finding": lambda: do_resolve_finding(
+                    plan, args.id, args.finding, args.resolution, args.link, args.reason
+                ),
+                "review": lambda: do_review(plan),
+                "accept": lambda: do_accept(plan, args.id, args.attempt),
+                "send-back": lambda: do_send_back(
+                    plan, args.id, args.attempt, args.reason, args.link
+                ),
+            }[args.verb]()
     print(text, file=sys.stdout if code == 0 else sys.stderr)
     return code
 

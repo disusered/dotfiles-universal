@@ -117,8 +117,9 @@ function render(d){
     ["done","review","claimed","ready","blocked"].map(s => `<span>${LABEL[s]} <b>${count(s)}</b></span>`).join("") + cov;
   const turn = n.filter(x => x.your_turn);
   document.getElementById("turn").innerHTML = turn.length ? turn.map(x => `
-    <div class="item"><b>${x.state === "review" ? "Accept" : "Do"}: ${esc(x.title)}</b>
-    ${x.state === "review" ? linkHtml(x.link) + `<div class="meta">Accept: <code>${esc(d.cli)} accept ${esc(x.id)}</code></div>` : `<div class="meta">${esc(x.done_when)}</div><div class="meta">When done: <code>${esc(d.cli)} deliver ${esc(x.id)} --link &lt;path or URL&gt;</code></div>`}
+    <div class="item"><b>${x.state === "review" ? "Accept or send back" : "Do"}: ${esc(x.title)}</b>
+    ${x.state === "review" ? linkHtml(x.link) : `<div class="meta">${esc(x.done_when)}</div>`}
+    ${(x.steps||[]).map(s => `<div class="meta">${esc(s.label)}: <code>${esc(s.cmd)}</code></div>`).join("")}
     </div>`).join("") : `<div class="empty">Nothing needs you right now.</div>`;
   const depth = Math.max(0, ...n.map(x => x.depth));
   const cols = Array.from({length: depth + 1}, () => []);

@@ -3,92 +3,71 @@ name: work-dag
 description: Plan any batch of work as a dependency graph (DAG) in one plan.yaml and run it to completion, including unattended through MCP with an orchestrator dispatching subagents, with a live dashboard that tells the owner when it's their turn. Use when someone wants to plan tonight, a project, a feature or a set of related tasks; untangle what depends on what; find what to do next; watch agents' progress; or hand a batch of work to agents to finish while they do other things. Replaces work-graph-planning.
 ---
 
-# Work DAG
+# Work DAG (v2)
 
-Lineage: Luke Hutchison's method for building Zed with agents (2026-11-02): turn the work into a long series of tiny steps in topological order over a DAG of dependencies, let agents do the steps, and watch every step's state live. The graph is the source of truth. Trackers, task lists and boards are projections; never model them here and never read state from them. Terms: Polychrome `concepts/glossary.md`.
+Lineage: Luke Hutchison's method for building Zed with agents (2026-11-02), extended in v2 with N-level `subplan` / `plan://` composition, Stage-2 adversarial `gate` nodes, 1-hop `contracts.yaml` context slicing, metered `council.py` research/critique, and Brain Portal `portal.artifact.v1` Generative UI projection. The graph (`plan.yaml` + `runs.jsonl`) is the source of truth; trackers and Portal dashboards are projections.
 
 ## The one rule
 
-`plan.yaml` holds the work and its order. **Nothing about state is ever written there.** What happens to the work goes in `runs.jsonl` beside it, an append-only log of claims, deliveries, pushbacks and acceptances. Every state is computed from the two:
+`plan.yaml` holds the work and its order. **Nothing about state is ever written there.** What happens to the work goes in `runs.jsonl` beside it, an append-only log of claims (each one a fresh attempt), deliveries (including verification timing and optional model/token/cost telemetry), launched gate reviews with their findings, cascading pushbacks, and owner acceptances. Every state and `DagReceipt` is computed dynamically from the two:
 
-- **Delivered**: the latest delivery's link resolves (a file that exists, a URL that answers), nobody pushed it back since, and the node's optional `verify` command exits 0.
-- **Done**: delivered. For a sink (an outcome), also accepted by the plan's owner.
-- **Ready**: not done, not claimed, every predecessor done. **Blocked**: the rest.
+- **Delivered**: the latest delivery's link resolves (a file that exists, a URL that answers), nobody pushed it back since, and the node's optional `verify` command exits 0. For a `subplan` node, delivered iff every sink of the referenced child plan is `done`.
+- **Done**: delivered. For a non-`subplan` sink (an outcome), also accepted by the plan's owner.
+- **Ready**: not done, not claimed, not a `subplan` wrapper, every local and `plan://<slug>#<node>` predecessor is `done`. **Blocked**: the rest.
 
-Two gates keep "done" honest without anyone supervising the work:
+Four guardrails keep "done" honest without chat supervision:
 
-- **The next node gates the one before it.** An agent opens every deliverable it builds on before starting. If one is missing, broken or not what it claims, the agent can't continue: it pushes the predecessor back with the reason, which reopens it.
-- **The owner gates the outcomes.** A sink is done only when the owner, having opened its link, accepts it. It's on the CLI, never on MCP. An agent that can run commands could still accept; per-agent identities and audit logs come with Portal.
+1. **Deterministic Stage-1 `verify`**: Every delivery runs `verify` externally at delivery time (`verify_ms`, `verify_ok`, `repo_rev` recorded in `runs.jsonl`).
+2. **Work belongs to the live attempt**: `claim` prints a one-time token and logs only its hash. `deliver`, `release` and a task's `pushback` require that token, checked before verification and again under the lock just before the event is written. A released, replaced, already-delivered or missing attempt therefore changes nothing. A dispatcher recovers a claim whose holder is gone with `release <id> --attempt <id shown by show>`; attempts have no time-based expiry.
+3. **Stage-2 block-level `gate` nodes complete only through a launched review**: Rather than paying 20× overhead to run a frontier reviewer after every leaf task, place a `kind: gate` node after a cohesive block of 4–8 leaf tasks. `review-gate <gate>` is the only operation that completes one. The engine derives the inputs from the plan and the log (every ancestor back to the previous gate, with content digests), launches a read-only reviewer through `council.py`, and keeps the receipt and the reviewer's text in `.receipts/`. The gate is delivered only when the session ended successfully, its verdict is well-formed and `pass`, and the gate's claim and inputs are unchanged since launch.
+   - **Incomplete is not a verdict.** A timeout, failed run, missing or malformed verdict, or an input that changed mid-review is recorded and leaves the gate open; it neither passes nor counts against the work.
+   - **A finding stays open** until the delivered bytes it was raised against change and a later review passes, or the owner closes it on evidence with `resolve-finding`. Asking again with nothing changed launches nothing.
+   - **An open finding authorises the pushback of the work it reviewed**: `pushback <node> --by <gate> --reason "..."` reopens the node the finding names. A finding on the block as a whole reopens every node that review covered, one call per node, with no review in between. Each pushback **cascades** across delivered intermediate nodes and releases downstream claims. A node delivered changed since the review, or added to the block after it, is newer than the finding: only a new review reopens it.
+   - **A rebuttal is delivered as evidence, and the next launched review decides it.** Reopen the node under the finding and redeliver it with the evidence added to its deliverable (a reproduction, a test, the lines that handle the case); the code may stay as it is. `resolve-finding` is the owner's own decision, for a changed requirement or a finding the owner chooses to close. An agent never runs it for the owner.
+   - **A review needs bytes it can identify.** Every declared file must have a content digest or be absent, and every node under review needs fingerprinted content; otherwise `review-gate` refuses before launching. Give such a node a local snapshot listed under its `files`. A URL deliverable beside declared files is allowed and reported as not covered by the pass.
+   - `claim` and `deliver` refuse gates: a reviewer name supplied by a caller establishes no independence.
+4. **The owner gates the outcomes**: A sink is done only when the owner, having inspected its deliverable or Portal Artifact view, runs `accept <id> --attempt <delivery attempt>` on the CLI. `send-back <id> --attempt <delivery attempt> --reason "..."` reopens it instead. Both name the delivery that was shown (`review` lists it), so a late verdict never lands on a newer result. Neither is exposed on MCP.
+   - **After a send-back the executor reworks under the existing grant.** A task outcome is claimed again, and that claim's token reopens any affected predecessor with `pushback <ancestor> --by <outcome> --token ...`, cascading through gates, which then need a new launched review. A gate outcome's send-back is recorded as a finding on its block, which authorises that gate's pushbacks. An accepted outcome is not sent back: `add` follow-up work after it.
 
-A link that doesn't resolve is refused at delivery. A note about the work is not a deliverable.
+**What these guards are not.** They make the supported workflow dependable; they do not contain an agent.
 
-## Start: The Hutchison Funnel & Pluggable Skill Flow
+- A token proves possession of the current attempt, not which person or model holds it. The dispatcher that claims for its workers holds every token.
+- Anyone with a shell can still edit `runs.jsonl`, the scripts or a receipt, and `accept`, `send-back` and `resolve-finding` record the owner's name without establishing who ran them. `check` warns about a gate delivered without a review receipt and about a receipt changed since its review.
+- The reviewer is read-only: it compares files with criteria and cannot run a test, open a URL or exercise a deployment. A pass refers to the fingerprinted bytes, unchanged from launch to completion, and to nothing else; the receipt lists the inputs it does not cover.
+- **Acceptance is not bound to evidence by the engine.** `accept` records the owner's name and the delivery attempt, not the content, and survives later changes to the deliverable or the criterion. For each acceptance keep by hand what the flag does not hold: a retrievable immutable revision or snapshot of what was shown, the criteria at that time, and the owner's verdict in their words.
 
-Do not jump straight from a raw wish list to coarse nodes. Luke Hutchison's process works because code enforces the funnel stages, narrows ambiguity before agents touch code, and shrinks each execution node to a single sitting:
+## Start: The Hutchison v2 Funnel & Metered Council
 
-1. **Primary Reference Extraction (`reference.md`)**: Start from raw primary material (live database records, AST exports, raw design artboards/HTML, authored Polychrome records) rather than digested summaries. Apply the `domain-modeling` and `grilling` skills if terms or boundaries are unsettled.
-2. **Cohesive Deep-Module Spec (`spec.md` with `REQ-*` IDs)**: Using `codebase-design`, design module seams so independent slices live in separate files (enabling conflict-free parallel execution), and synthesize the reference and codebase into one cohesive specification where every atomic requirement has a unique `REQ-[A-Z0-9-]+` identifier.
-3. **Cross-Model Critique & All-Pairs Matrix (`critique.md` & `pairs.csv` with `GAP-*` IDs)**: Run independent critique passes across models (`claude -p < /dev/null`, `codex exec < /dev/null`, Gemini) on `spec.md`, fold their findings into the spec, and cross every subsystem against every other in `pairs.csv` with explicit `GAP-[A-Z0-9-]+` identifiers for non-trivial interaction invariants. Anything unknown or owed by a human becomes an explicit `question`, `decision`, or `input` node.
-4. **Atomic Topological Steps (`plan.yaml`)**: Decompose every `REQ-*` and `GAP-*` into single-file, single-component leaf nodes in `plan.yaml`. Each `task` node declares:
-   - `implements: [REQ-..., GAP-...]` — verified by `dag.py check` for 100% coverage of `spec.md` and `pairs.csv`.
-   - `files: [/abs/path/to/file]` — verified by `dag.py check` to ensure **zero parallel write conflicts** (two incomparable unfinished `task` nodes may never share a mutable target file).
-   - A self-contained `brief` with exact TypeScript types, props, CSS rules, and invariants inlined (no external shorthand like `see spec.md` or `per <id>`).
+1. **Primary Reference & Metered Research (`reference.md` + `scripts/council.py research`)**: Extract primary local truth (AST, schemas, live Jira/Portal records). When external API/SDK verification is needed, run `council.py research --slug <slug> --question "..." --out-dir <plan-dir>` (`tools=["WebSearch","WebFetch"]`, isolated `CLAUDE_CONFIG_DIR`, `.receipts/<slug>.json`).
+2. **Contracts & Cohesive Deep-Module Spec (`contracts.yaml` + `spec.md` with `REQ-*` IDs)**: Put shared wire schemas, TypeScript interfaces, and SQL contracts into `contracts.yaml` so leaf nodes declare `contracts: [Name]` and receive only a 1-hop slice in `brief`. Assign every atomic requirement in `spec.md` a `REQ-[A-Z0-9-]+` ID.
+3. **Blind Cross-Model Council Critique & All-Pairs Matrix (`council.py critique` + `pairs.csv` with `GAP-*` IDs)**: Run `council.py critique --slug critique-fable --model claude-fable-5-2 --prompt "<critique instructions>" --target spec.md --target contracts.yaml --out-dir <plan-dir>`, fold structural fixes into `spec.md` and `contracts.yaml`, and capture cross-subsystem invariants as `GAP-[A-Z0-9-]+` rows in `pairs.csv`.
+4. **Atomic Topological Steps (`plan.yaml`)**: Decompose every `REQ-*` and `GAP-*` into conflict-free leaf nodes (`kind: task | gate | subplan | input | decision | question`), run `dag.py <plan.yaml> check` until `0` hard errors and 100% `REQ`/`GAP` coverage, and publish the live projection via `dag.py <plan.yaml> sync-portal`.
 
-When a plan arrives with a coarse, project-sized node (because steps 2–4 were skipped for that sub-project), the coordinator runs this funnel *inside the graph* by inserting `spec` $\rightarrow$ `tiny-step` nodes before the coarse sink with `add --before <node>`.
+## Node Kinds & Cross-Graph Composition
 
-## The plan
-
-```yaml
-title: Tonight, 2026-11-08
-owner: carlos                   # who accepts outcomes; default carlos
-reference: reference.md
-nodes:
-  accounts:
-    title: Claim the Herding Cats handles on TikTok and X
-    kind: input                 # task | input | decision | question
-    owner: carlos               # required for input and decision
-    done_when: Both handles claimed with the same name and a one-line bio.
-    after: []
-  sonidito-render:
-    title: Render the El Sonidito hook through CHIMERA
-    kind: task
-    done_when: The hook renders as syllables, loops cleanly and lasts 15-30 s.
-    verify: test -s "$HOME/Development/ME/chimera-vocal-synth/out/sonidito.wav"   # optional extra check
-    brief: Context the builder needs, with links.
-    after: [chimera-song-input]
-```
-
-- A **node** is one small piece of work with a checkable done condition, finishable by one agent in one sitting. It is its own record, never a pointer to a ticket elsewhere (`check` warns if `done_when` points to a ticket ID without a self-contained `brief`). If a node is project-sized (spanning multiple deliverables or subsystems), break it into tiny steps with `add --before <node>` before an agent claims it.
-- **Verification is externalized, never run inside builder subagent loops.** Builder agents read and write files; they do not run slow test suites, repo-wide typechecks, or E2E tests in a loop. The coordinator runs verification externally—either via the node's `verify` command when `deliver` is called, or in batches across completed nodes—and sends back exact failure output if a repair is needed. Note that `verify` commands run with `cwd` set to the plan folder, so repository paths in `verify` must be absolute or `$HOME`-rooted.
-- **Splitting the critical path via outcome sinks**: Because `dag.py` and `dashboard.py` compute a separate `critical_path` to each sink, model independent deliverables (e.g., the core feature outcome vs. deprecation cleanup vs. documentation/skill updates) as separate **sinks** branching off their shared prerequisites rather than funneling everything into one artificial end node. This lets Portal Projects split the critical path from parallel deliverables.
-- **`after`** is the only edge: these must be done first.
-- Something outside the work that holds a node up (a person's answer, a file someone owes, a choice nobody has made) is its own `input` or `decision` node with an owner.
-- Two pieces of work are two nodes, even when alike. Shared predecessors show how they relate.
+- `task`: Single-sitting leaf step with exclusive `files: [...]`, `implements: [...]`, optional `contracts: [...]`, and external `verify`.
+- `gate`: Block-level review node, completed only by `review-gate` (a launched read-only review with a retained receipt).
+- `subplan`: References a sibling plan folder via `subplan: <slug>` (`../<slug>/plan.yaml`). Non-claimable in the parent; automatically `done` (even when a sink) once all child sinks are `done`.
+- `input` / `decision` / `question`: Human-owned inputs/choices (`owner` required on `input` and `decision`).
+- Cross-plan edges in `after`: Use `plan://<sibling-slug>#<node-id>` to depend on a specific node in a sibling plan without duplicating shared work.
 
 ## Tools
 
-`scripts/dag.py <plan.yaml> <verb>`, and the same verbs (except `accept`) on the `work-dag` MCP server (`scripts/mcp_server.py`; every tool takes `plan`, the absolute path):
+`scripts/dag.py <plan.yaml> <verb>`, and the corresponding tools (except `accept`, `send-back`, `resolve-finding` and `sync-portal`) on `scripts/mcp_server.py`. Every verb needs PyYAML: without it `dag.py` fails at import and records nothing. `review-gate` also needs `claude_agent_sdk` and the council credential; without either, the review is recorded as incomplete.
 
 | Verb | What it does |
 |---|---|
-| `check` | Fails on a missing field, stored state, an unknown predecessor or a cycle. Warns on a delivery whose link no longer resolves. Lists the sinks; read them. |
-| `ready` | The dispatch list. Says `finished` when every outcome is accepted. |
-| `show` | Every node with its state and deliverable, and the critical path to each sink. |
-| `brief <id>` | A self-contained brief: done condition, context, any pushback reasons, the deliverables it builds on (open them first), what it unblocks, scope, how to deliver. |
-| `claim <id> --agent A` | Take a ready node. Refused if it isn't ready or is already claimed. |
-| `deliver <id> --link L` | Hand in the deliverable. Refused if the link doesn't resolve. Ends the claim; lists what became ready. |
-| `pushback <id> --by B --reason R` | Node B can't build on `<id>`'s deliverable. Reopens `<id>` with the reason and releases B. Only a successor can push back. |
-| `release <id>` | Give a claimed node back undelivered. |
-| `review` | Outcomes delivered and waiting for the owner, with links. |
-| `accept <id>` | The owner accepts an outcome. CLI only. |
-| `add <id>` | Add work found along the way, with its edges. Refused if it breaks the graph. |
-
-Writes take a lock, so parallel agents are safe.
-
-## Watching it
-
-`scripts/dashboard.py <plan.yaml> [--port 8765]` serves a live page at `http://127.0.0.1:8765/`: a **Your turn** list at the top (person-owned nodes that are ready, outcomes waiting for acceptance, each with the exact command to run), the graph in dependency columns with every node's state and deliverable link, and recent activity. It redraws every few seconds from the plan and the log, and raises a desktop notification (`notify-send`) whenever something new becomes your turn.
-
-## Running it
-
-Build `plan.yaml` and run `check` until it passes and every sink is an outcome. Start the dashboard. Then hand the loop to an orchestrator: [orchestrator.md](orchestrator.md) is the unattended loop for Argon (an `agy --mode auto` session) running each node on one of `agy`'s own Flash subagents. Person-owned nodes wait for their owner, and the loop keeps running everything that doesn't depend on them.
+| `check` | Validates slug format, local/cross-plan cycles, `contracts.yaml` references, 100% `REQ-*`/`GAP-*` coverage, and zero parallel `files` write conflicts. |
+| `ready` | Lists ready leaf nodes, active subplans, and outcomes awaiting acceptance. |
+| `show` | Prints every node in topological order with state, deliverable link, `[r=..., pb=...]`, and per-sink critical paths. |
+| `brief <id>` | Emits a self-contained builder brief with 1-hop `contracts.yaml` slice, upstream links, pushbacks (`max_rounds` warning at 3+), and open review findings against the node. |
+| `claim <id> --agent A` | Claims a ready node and prints its attempt id and one-time token (`gate` and `subplan` refused). `A` is a label. |
+| `deliver <id> --link L --token T [--model M] [--tokens N] [--cost C]` | The live claim hands in the work: verifies link + `verify` command, records receipt telemetry (`verify_ms`, `repo_rev`, `model`, `tokens`, `cost_usd`) in `runs.jsonl`, and unlocks successors. Gates refused. |
+| `review-gate <gate> [--model M] [--effort E] [--max-turns N] [--max-budget-usd U] [--timeout S]` | Launches the read-only reviewer on the engine-derived inputs and completes the gate only on a valid, fresh `pass`. Exit 0 on pass; otherwise 1 with `reported N finding(s)`, `is incomplete` or `is stale`. |
+| `resolve-finding <gate> --finding F --resolution repaired\|invalid\|requirement-change --link EVIDENCE --reason R` | The owner closes a finding on evidence that resolves (CLI only). |
+| `pushback <id> --by B --reason R [--token T]` | Reopens ancestor `<id>`, cascade-invalidates delivered intermediate nodes between `<id>` and `B`, and releases downstream claims. Needs the token of the live claim on `B`, or, when `B` is a gate, an open finding that covers `<id>` while `<id>`'s work is as reviewed. |
+| `release <id> --token T` or `--attempt A` | Releases a claimed node undelivered: the holder by token, a recovering dispatcher by the live attempt id. |
+| `review` | Lists outcomes awaiting the owner's verdict, with their links, delivery attempts and both owner commands. |
+| `accept <id> [--attempt A]` / `send-back <id> --attempt A --reason R [--link EVIDENCE]` | The owner accepts the delivered outcome, or sends back the delivery that was shown so it is reworked (CLI only). A named attempt that is no longer the current delivery is refused. |
+| `add <id> ...` | Adds discovered work (`--files`, `--implements`, `--contracts`, `--subplan`, `--after`, `--before`). |
+| `export-artifact` / `sync-portal` | Exports declarative `portal.artifact.v1` JSON (`DagGraph`, `DagFrontier`, `DagNodeInspector`) and validates/publishes to Brain Portal via `portalctl`. |
