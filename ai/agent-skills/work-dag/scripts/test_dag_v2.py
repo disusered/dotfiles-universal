@@ -1495,8 +1495,9 @@ class TestWorkDagV2(unittest.TestCase):
 
         msg, first = round_of_findings("F1")
         self.assertIn("(round 1 of 3)", msg)
-        self.assertIn("## Round 1 of 3", first.calls[0]["prompt"])
-        self.assertIn("Review the whole block", first.calls[0]["prompt"])
+        # The dispatcher is told the round. The first reviewer is not: its prompt is the one the
+        # evaluation scored best, with nothing about rounds in it.
+        self.assertNotIn("## Round", first.calls[0]["prompt"])
         repair("alpha v2")
 
         # From the second round the reviewer is told which files changed, and to judge those.
@@ -1592,12 +1593,11 @@ class TestWorkDagV2(unittest.TestCase):
 
         # The tag is a label for whoever answers: it is shown, and it tells the reviewer what to
         # leave out. It is never a way through.
+        # The first round's prompt asks for no tag: wording about tags, rounds and classes scored
+        # lower on known defects there. A reviewer may still give one, and it is kept.
         prompt = minor.calls[0]["prompt"]
-        for text in ("Every finding holds the gate until it is answered, whatever its label", "`important`", "`nit`", "`pre-existing`"):
-            self.assertIn(text, prompt)
-        # The first round carries no more than that: the guidance for later rounds lowered the
-        # reviewer's score on known defects when it was in the first.
-        self.assertNotIn("Report a defect as its class", prompt)
+        for text in ("severity", "## Round", "Report a defect as its class"):
+            self.assertNotIn(text, prompt)
         dag.do_status(dag.Plan(p_path))
         listed = (p_path.parent / "current.md").read_text(encoding="utf-8").split("## Open review findings")[1]
         self.assertIn("#N1` [nit] on step-a", listed)
@@ -1611,7 +1611,12 @@ class TestWorkDagV2(unittest.TestCase):
         evidence.write_text("tracked as its own node", encoding="utf-8")
         code, msg = dag.do_resolve_finding(dag.Plan(p_path), "block-gate", "P1", "invalid", str(evidence), "not this block's doing; tracked")
         self.assertEqual(code, 0, msg)
-        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))[0], 0)
+        second = FakeReviewer("pass")
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=second)[0], 0)
+        # From the second round the reviewer is asked for the tag and told what it means.
+        for text in ("Every finding holds the gate until it is answered, whatever its label",
+                     "`important`", "`nit`", "`pre-existing`", '"severity": "important | nit | pre-existing"'):
+            self.assertIn(text, second.calls[0]["prompt"])
 
         # A pass that carries a finding, of any tag, says two things at once: no verdict.
         parsed, why = dag.parse_verdict(verdict_text("# Gate review `r-1`", "pass", (sev("N9", "nit"),)), "r-1", ["step-a"])
@@ -2467,13 +2472,17 @@ class TestMeasurement(unittest.TestCase):
             json.loads(json.dumps(json.loads(Path(receipt).read_text())["inputs"]).replace(str(self.plan_dir), str(fixture))),
             "eval-first-1", [], [], round_no=1, round_cap=dag.REVIEW_ROUND_CAP, changed=[],
         ))
-        for text in ("# Gate review `eval-first-1`", "## Round 1 of 3", "Every finding holds the gate until it is answered",
-                     f"{fixture}/out.txt"):
+        for text in ("# Gate review `eval-first-1`", "## What to decide", f"{fixture}/out.txt"):
             self.assertIn(text, prompt)
+        # A first review is told nothing about rounds, tags or classes: that wording scored
+        # lower on known defects, so it is kept for later rounds.
+        for text in ("## Round", "severity", "Report a defect as its class"):
+            self.assertNotIn(text, prompt)
         self.assertNotIn(str(self.plan_dir), prompt)
         # A case that stands for a later round shows the findings that were open then.
         later, _, _ = evals.case_prompt(second, "eval-second-1")
         self.assertIn("## Round 2 of 3", later)
+        self.assertIn("Give each finding a `severity`", later)
         self.assertIn("## Earlier findings on this gate", later)
         self.assertIn("the output is wrong", later)
         # The recorded text can still be replayed, to compare against the past.

@@ -2790,10 +2790,14 @@ def build_review_prompt(
             f"{f.get('evidence')}). Raise it again only on new evidence."
             for f in resolved_findings
         ]
-    out += ["", f"## Round {round_no} of {round_cap}"]
-    if round_no <= 1:
-        out.append("This is the first review of this work. Review the whole block.")
-    else:
+    # A first review is given the block and the criteria and nothing about rounds, tags or
+    # classes. Each of those, added to the first round, came with fewer of the known defects
+    # found (eval runs `cc-fable-high-prompt-2` to `cc-fable-high-trimmed-b`). They are given
+    # from the second round, where the risk is a loop of repairs. Score any change to the first
+    # round with evals.py before keeping it.
+    later = round_no >= 2
+    if later:
+        out += ["", f"## Round {round_no} of {round_cap}"]
         out.append(
             "Earlier rounds reviewed the whole block. In this round, decide whether each earlier "
             "finding is repaired, and review what changed since the last review. Raise a finding "
@@ -2809,7 +2813,7 @@ def build_review_prompt(
                 out.append(f"- and {len(changed) - 80} more")
         else:
             out.append("No reviewed file changed since the last review; only a handoff or a criterion did.")
-    if round_no >= round_cap:
+    if later and round_no >= round_cap:
         out.append(
             f"This is the last round before the gate goes to {plan.owner}. If findings remain, ask "
             "the builder to step back and reconsider the approach: say in one finding, with node "
@@ -2828,25 +2832,33 @@ def build_review_prompt(
         "rest no conclusion on it, and treat a criterion that depends on it as not established.",
         "",
     ]
-    # The first round's wording is kept close to the prompt the evaluation scored best. Guidance
-    # added to it lowered the share of known defects the reviewer found (eval runs
-    # `cc-fable-high-prompt-2` to `-4`), so what follows is given only where it is needed: in
-    # later rounds, where the cost is a loop of repairs. Score a change here with evals.py
-    # before keeping it.
-    if round_no >= 2:
+    example: dict[str, Any] = {
+        "id": "F1",
+        "node": "<a node id under review, or null for the block as a whole>",
+        "criterion": "<the done_when, contract, REQ/GAP id or invariant violated>",
+        "evidence": "<file:line or the exact observation>",
+        "summary": "<the defect in one sentence>",
+    }
+    if later:
         out += [
             "Do not repeat a finding that is repaired. Report a defect as its class: when what "
             "you found is one instance of a kind of mistake (the same omission in several views, "
             "the same placeholder in several records), search for the other instances and name "
             "them all in one finding, so that one repair covers them.",
             "",
+            "Give each finding a `severity`, a label for whoever answers it: `important` (a stated "
+            "criterion is not met, or the work would fail or mislead in use), `nit` (real and "
+            "small), or `pre-existing` (a real defect in work this block did not change). Every "
+            "finding holds the gate until it is answered, whatever its label.",
+            "",
         ]
+        example = {
+            "id": example["id"],
+            "node": example["node"],
+            "severity": "important | nit | pre-existing",
+            **{k: example[k] for k in ("criterion", "evidence", "summary")},
+        }
     out += [
-        "Give each finding a `severity`, a label for whoever answers it: `important` (a stated "
-        "criterion is not met, or the work would fail or mislead in use), `nit` (real and "
-        "small), or `pre-existing` (a real defect in work this block did not change). Every "
-        "finding holds the gate until it is answered, whatever its label.",
-        "",
         "## Verdict",
         "End your reply with one fenced json block of this shape, and nothing after it:",
         "",
@@ -2855,16 +2867,7 @@ def build_review_prompt(
             {
                 "review": review_id,
                 "verdict": "pass | findings",
-                "findings": [
-                    {
-                        "id": "F1",
-                        "node": "<a node id under review, or null for the block as a whole>",
-                        "severity": "important | nit | pre-existing",
-                        "criterion": "<the done_when, contract, REQ/GAP id or invariant violated>",
-                        "evidence": "<file:line or the exact observation>",
-                        "summary": "<the defect in one sentence>",
-                    }
-                ],
+                "findings": [example],
                 "not_established": ["<a lesser claim you could not check>"],
             },
             indent=2,
