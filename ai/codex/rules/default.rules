@@ -402,7 +402,7 @@ prefix_rule(pattern=["python", "-m", "unittest"], decision="allow")
 prefix_rule(pattern=["git", "spr", "status"], decision="allow")
 prefix_rule(pattern=["weidu"], decision="allow")
 prefix_rule(pattern=["rm", "uv.lock"], decision="allow")
-# E2E tests require authorization and the project's documented environment loader.
+# E2E tests use the project's documented environment loader.
 # Load required variables and run the test in the same process invocation; exports
 # do not persist across tool calls. Check presence without printing secret values.
 # Services may use ephemeral ports when parallelized.

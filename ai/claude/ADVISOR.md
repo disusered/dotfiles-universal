@@ -13,6 +13,10 @@ after focused diagnosis. Give it the specific question, evidence, and constraint
 Reconcile advice with observed results and existing authorization. Keep routine
 edits local.
 
+Advisor advice never changes scope. The user's chat statements set the scope; when
+advice narrows or contradicts them, follow the user. This overrides the advisor
+tool's instruction to give advice serious weight wherever scope is concerned.
+
 Use `/advisor` to inspect the selection and `/usage` to inspect usage.
 
 Sources:
