@@ -84,8 +84,8 @@ both harness paths are symlinks. Project instructions supply local conventions.
 - Inspect the producing command's error and exit status. Preserve upstream failures
   in pipelines. Load environment variables and run the consuming command in one
   process invocation; check secret presence without printing values.
-- Ask before adding a library not established in the project. Run documented
-  checks appropriate to the changed behavior, including required domain checks.
+- Run documented checks appropriate to the changed behavior, including required
+  domain checks.
   E2E tests require authorization and their documented environment and credentials.
   Services may use ephemeral ports.
 - Run automated browser tests through the project's documented headless runner.
