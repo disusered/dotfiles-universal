@@ -1246,6 +1246,23 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertEqual(delivery["handoff_sha256"], dag.sha256_file(where))
         self.assertEqual(dag.Plan(p_path).node_receipt("make")["handoff"], delivery["handoff"])
 
+        # A question an agent answers is a worker's result too: same rule as a task.
+        code, msg = dag.do_add(p_path, "find-out", {"title": "Find out", "kind": "question", "done_when": "answered", "after": ["make"]})
+        self.assertEqual(code, 0, msg)
+        answer = plan_dir / "answer.md"
+        answer.write_text("42", encoding="utf-8")
+        q_token, q_attempt = claim(p_path, "find-out", handoff=False)
+        code, msg = dag.do_deliver(dag.Plan(p_path), "find-out", str(answer), "answered", token=q_token)
+        self.assertEqual(code, 1)
+        self.assertIn("a chat reply is not a handoff", msg)
+        self.assertEqual(node_events(p_path, "find-out", "deliver"), [])
+        self.assertIn("## Hand off", dag.do_brief(dag.Plan(p_path), "find-out")[1])
+        write_handoff(p_path, "find-out", q_attempt)
+        code, msg = dag.do_deliver(dag.Plan(p_path), "find-out", str(answer), "answered", token=q_token)
+        self.assertEqual(code, 0, msg)
+        self.assertEqual(node_events(p_path, "find-out", "deliver")[0]["handoff"], f"handoffs/find-out.{q_attempt}.md")
+        self.assertEqual(dag.HANDOFF_KINDS, {"task", "question"})
+
         # The brief told the worker where to write it, and what to write.
         _, brief = dag.do_brief(dag.Plan(p_path), "make")
         self.assertIn("## Hand off", brief)

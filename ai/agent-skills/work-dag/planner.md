@@ -52,4 +52,6 @@ Write for a reader arriving from other work who has not seen your tool calls. Le
 
 ## The release document
 
-`release.md` is the agreement. It holds, in this order: what the seal authorises; the outcomes as journeys with their cases; exclusions; Carlos's statements, verbatim; sources and what each settles; the solution outline; evaluation owed; open investigations. `spec.md`, `contracts.yaml` and `plan.yaml` derive from it. The seal covers the three documents, every outcome in `plan.yaml` with its criterion, and every requirement. The tasks and their order stay free to change during the run. A changed promise shows up as a broken seal, and the run stops dispatching until Carlos confirms the change.
+`release.md` is the agreement. It holds, in this order: what the seal authorises; the outcomes as journeys with their cases; exclusions; Carlos's statements, verbatim; sources and what each settles; the solution outline; evaluation owed; open investigations. `spec.md`, `contracts.yaml` and `plan.yaml` derive from it.
+
+The seal covers three things. First, the release documents as files: `release.md`, `spec.md`, `contracts.yaml`, and `pairs.csv` if the plan has one. Any change to their content breaks the seal. Second, every outcome in `plan.yaml`, with its criterion and the requirements it implements. Third, every requirement id. `plan.yaml` itself is not sealed as a file: the tasks and their order stay free to change during the run. A changed promise shows up as a broken seal, and the run stops dispatching until Carlos confirms the change.
