@@ -1,8 +1,15 @@
 # Pi
 
-Pi is the Brain agent for Polychrome and everyday work; Claude Code and Codex
-stay the coding harnesses. Memory is OptChat, following Victor Taelin's recipe:
-https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449
+This module installs terminal Pi; Claude Code and Codex stay the coding
+harnesses. The Brain Portal pets (Whiskas, Nene, Chipis, Petufet, Remache) do
+not run here. They run in Herding Cats' `brain-agent` service on Pi Durable,
+with native Pi memory: Pi keeps each pet's conversation and compacts it when
+the context fills (Herding Cats decision 0106, OODA 0016).
+
+The OptChat extension below, which follows Victor Taelin's recipe
+(https://gist.github.com/VictorTaelin/91837951a5ce5b38f341ec1ba1df6449),
+is still installed for terminal Pi. For the pets, OptChat's profile log is
+their archived history only.
 
 ## extensions/optchat
 
@@ -17,7 +24,9 @@ checkpoints, `unzip` for ChatGPT export imports, `xdg-open` for
 `/optchat browse`. The four prompts in `src/prompts.ts` match the gist word
 for word. `npm run check` and `npm test` (31 tests) pass.
 
-Profile data lives in `~/.optchat/profiles/<name>/`.
+Profile data lives in `~/.optchat/profiles/<name>/`. Each pet has a profile
+named after its cat id; `brain-agent` still appends the pet's turns to its
+log, but no longer builds summaries from it.
 
 ## Other extensions
 
