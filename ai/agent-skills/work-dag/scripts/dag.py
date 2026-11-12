@@ -2822,26 +2822,30 @@ def build_review_prompt(
         "For every node under review, decide from the files themselves whether its deliverable and "
         "declared files meet its \"Done when\" and what it implements, and whether the nodes fit "
         "together where one relies on another. An earlier finding that is still present is a "
-        "finding again; do not repeat one that is repaired. If a criterion that later work depends "
-        "on cannot be established with read-only tools, report it as a finding whose evidence "
-        "starts with \"not established:\". An input marked NOT COVERED has no content identity and "
-        "you may be unable to open it: rest no conclusion on it, and treat a criterion that "
-        "depends on it as not established.",
+        "finding again. If a criterion that later work depends on cannot be established with "
+        "read-only tools, report it as a finding whose evidence starts with \"not established:\". "
+        "An input marked NOT COVERED has no content identity and you may be unable to open it: "
+        "rest no conclusion on it, and treat a criterion that depends on it as not established.",
         "",
-        "Report a defect as its class. When what you found is one instance of a kind of mistake "
-        "(the same omission in several views, the same placeholder in several records), search "
-        "for the other instances and name them all in one finding, so that one repair covers them.",
-        "",
-        "Every finding you raise holds this gate until it is answered: repaired, or closed by "
-        f"{plan.owner} with a reason. So raise what is real and would matter to someone using or "
-        "building on this work. Leave out anything that is only about style, wording, "
-        "diagnostics or cleanup.",
-        "",
-        "Tag each finding, so whoever answers it knows what kind it is:",
-        "- `important`: a stated criterion is not met, or the work would fail or mislead in use.",
-        "- `nit`: real and small; it does not change whether a criterion is met.",
-        "- `pre-existing`: a real defect in work this block did not change. The tag says it is "
-        "not this builder's doing.",
+    ]
+    # The first round's wording is kept close to the prompt the evaluation scored best. Guidance
+    # added to it lowered the share of known defects the reviewer found (eval runs
+    # `cc-fable-high-prompt-2` to `-4`), so what follows is given only where it is needed: in
+    # later rounds, where the cost is a loop of repairs. Score a change here with evals.py
+    # before keeping it.
+    if round_no >= 2:
+        out += [
+            "Do not repeat a finding that is repaired. Report a defect as its class: when what "
+            "you found is one instance of a kind of mistake (the same omission in several views, "
+            "the same placeholder in several records), search for the other instances and name "
+            "them all in one finding, so that one repair covers them.",
+            "",
+        ]
+    out += [
+        "Give each finding a `severity`, a label for whoever answers it: `important` (a stated "
+        "criterion is not met, or the work would fail or mislead in use), `nit` (real and "
+        "small), or `pre-existing` (a real defect in work this block did not change). Every "
+        "finding holds the gate until it is answered, whatever its label.",
         "",
         "## Verdict",
         "End your reply with one fenced json block of this shape, and nothing after it:",
@@ -2858,7 +2862,7 @@ def build_review_prompt(
                         "severity": "important | nit | pre-existing",
                         "criterion": "<the done_when, contract, REQ/GAP id or invariant violated>",
                         "evidence": "<file:line or the exact observation>",
-                        "summary": "<the defect in one sentence, as its class when it has one>",
+                        "summary": "<the defect in one sentence>",
                     }
                 ],
                 "not_established": ["<a lesser claim you could not check>"],

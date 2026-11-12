@@ -1508,6 +1508,9 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertNotIn(f"- {self.art_b}\n", changed)
         self.assertIn("1 round(s) remain before the gate goes to carlos", msg)
         self.assertNotIn("last round before the gate goes", prompt)
+        # Later rounds, where a loop of repairs is the risk, ask for the class and no repeats.
+        self.assertIn("Do not repeat a finding that is repaired. Report a defect as its class", prompt)
+        self.assertNotIn("Report a defect as its class", first.calls[0]["prompt"])
         repair("alpha v3")
 
         msg, third = round_of_findings("H1")
@@ -1590,13 +1593,11 @@ class TestWorkDagV2(unittest.TestCase):
         # The tag is a label for whoever answers: it is shown, and it tells the reviewer what to
         # leave out. It is never a way through.
         prompt = minor.calls[0]["prompt"]
-        for text in (
-            "Every finding you raise holds this gate until it is answered",
-            "Leave out anything that is only about style, wording, diagnostics or cleanup",
-            "`important`:", "`nit`:", "`pre-existing`:",
-            "Report a defect as its class", "do not repeat one that is repaired",
-        ):
+        for text in ("Every finding holds the gate until it is answered, whatever its label", "`important`", "`nit`", "`pre-existing`"):
             self.assertIn(text, prompt)
+        # The first round carries no more than that: the guidance for later rounds lowered the
+        # reviewer's score on known defects when it was in the first.
+        self.assertNotIn("Report a defect as its class", prompt)
         dag.do_status(dag.Plan(p_path))
         listed = (p_path.parent / "current.md").read_text(encoding="utf-8").split("## Open review findings")[1]
         self.assertIn("#N1` [nit] on step-a", listed)
@@ -2466,8 +2467,8 @@ class TestMeasurement(unittest.TestCase):
             json.loads(json.dumps(json.loads(Path(receipt).read_text())["inputs"]).replace(str(self.plan_dir), str(fixture))),
             "eval-first-1", [], [], round_no=1, round_cap=dag.REVIEW_ROUND_CAP, changed=[],
         ))
-        for text in ("# Gate review `eval-first-1`", "## Round 1 of 3", "Every finding you raise holds this gate",
-                     "Report a defect as its class", f"{fixture}/out.txt"):
+        for text in ("# Gate review `eval-first-1`", "## Round 1 of 3", "Every finding holds the gate until it is answered",
+                     f"{fixture}/out.txt"):
             self.assertIn(text, prompt)
         self.assertNotIn(str(self.plan_dir), prompt)
         # A case that stands for a later round shows the findings that were open then.
