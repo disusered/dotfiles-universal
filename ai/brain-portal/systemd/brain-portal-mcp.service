@@ -7,6 +7,13 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/Development/ME/herding-cats/projects/brain-portal/apps/mcp
 Environment=NODE_ENV=production
+# The claude.ai connector is Claude: sign its Portal writes with Claude's
+# agent key so the Portal verifies them as agent:claude (RFC 9421).
+Environment=BRAIN_PORTAL_SIGNING_KEY=%h/.ssh/agents/claude
+# Requests on brain-mcp.disusered.com must carry Cloudflare Access's signed
+# assertion for this application (audience observed on live connector traffic).
+Environment=BRAIN_PORTAL_ACCESS_AUD=53dd8b3348d07dedf8a66d67460d6919b26b75c393f2cd634ded38d081a5af87
+Environment=BRAIN_PORTAL_PRINCIPAL=agent:claude
 ExecStart=%h/.local/bin/mise exec node@24 -- node dist/bin.js --http --port 1937 --allowed-host brain-mcp.disusered.com --polychrome-root %h/Development/ME/herding-cats
 Restart=on-failure
 RestartSec=3s
