@@ -182,8 +182,11 @@ skill; use `twg help describe '<command path>'` for uncertain syntax.
 
 ## Harness notes
 
-- Claude Code runs Claude Opus 5: keep narration sparse, lead with the outcome, and
-  match written deliverables to what the task needs.
+- Claude Code runs Claude Fable 5.2 (Claude Opus 5 in sessions that select it). Fable
+  5.2 follows every rule here closely and reads "never" as absolute, so apply each
+  rule within the reason it gives. It can go quiet during long runs of tool calls:
+  give a line of progress every few calls. Lead with the outcome, and match written
+  deliverables to what the task needs.
 - Codex runs GPT-6 Astra: it follows long instructions closely and tends to pause for
   confirmation, so resolve skill conflicts in favor of the user's request and keep
   working through long tasks without checking in.
