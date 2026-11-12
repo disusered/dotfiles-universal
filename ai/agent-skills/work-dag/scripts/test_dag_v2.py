@@ -1534,6 +1534,13 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertIn("allow-reviews block-gate --rounds 1", needs)
         gate = next(n for n in dashboard.snapshot(p_path)["nodes"] if n["id"] == "block-gate")
         self.assertTrue(gate["your_turn"] and gate["at_review_limit"])
+        # The dispatch list and the Portal view say the same: it waits on the owner.
+        self.assertIn("review limit reached with 1 open finding(s): carlos decides", dag.do_ready(dag.Plan(p_path))[1])
+        out = self.base / "limit-artifact.json"
+        self.assertEqual(portal_export.do_export_artifact(dag.Plan(p_path), slug=None, output=out)[0], 0)
+        exported = json.loads(out.read_text(encoding="utf-8"))["data"]
+        self.assertTrue(next(n for n in exported["nodes"] if n["id"] == "block-gate")["yourTurn"])
+        self.assertEqual((exported["summary"]["yourTurnNodes"], exported["summary"]["readyNodes"]), (1, 0))
         # Allowing more rounds is the owner's alone: it is not an MCP tool, and it needs a reason.
         self.assertFalse({"allow_reviews", "allow-reviews"} & {t["name"] for t in mcp_server.TOOLS})
         self.assertNotEqual(cli(p_path, "allow-reviews", "block-gate", "--rounds", "1").returncode, 0)

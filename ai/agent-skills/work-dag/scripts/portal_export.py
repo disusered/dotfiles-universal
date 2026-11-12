@@ -111,8 +111,13 @@ def _export_single_node(
     claims = plan.claims()
     person = node.get("kind") in {"input", "decision"} and bool(node.get("owner"))
     is_local_sink = plan.is_sink(key)
-    your_turn = (state == "ready" and person) or (
-        is_local_sink and node.get("kind") != "subplan" and state == "review"
+    # A gate that has used its review rounds with findings still open waits on the owner, as
+    # the status file and the dashboard also say.
+    at_review_limit = node.get("kind") == "gate" and plan.at_review_limit(key)
+    your_turn = (
+        (state == "ready" and person)
+        or (is_local_sink and node.get("kind") != "subplan" and state == "review")
+        or at_review_limit
     )
     delivery = plan.latest_delivery(key)
     receipt = plan.node_receipt(key)
@@ -544,7 +549,8 @@ def build_artifact_dict(plan: "Plan", *, slug: str | None = None) -> dict[str, A
 
     total_nodes = len(metric_nodes)
     done_nodes = sum(1 for n in metric_nodes if n["state"] == "done")
-    ready_nodes = sum(1 for n in metric_nodes if n["state"] == "ready")
+    # A node that waits on the owner is not ready for a dispatcher to start.
+    ready_nodes = sum(1 for n in metric_nodes if n["state"] == "ready" and not n["yourTurn"])
     claimed_nodes = sum(1 for n in metric_nodes if n["state"] == "claimed")
     your_turn_nodes = sum(1 for n in metric_nodes if n["yourTurn"])
 

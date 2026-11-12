@@ -1729,6 +1729,8 @@ def gate_note(plan: Plan, key: str, *, hint: bool = False) -> str:
     if plan.nodes[key].get("kind") != "gate":
         return ""
     count = len(plan.findings(key)[0])
+    if plan.at_review_limit(key):
+        return f"  [review limit reached with {count} open finding(s): {plan.owner} decides]"
     return ("  [run review-gate]" if hint else "") + (f"  [{count} open finding(s)]" if count else "")
 
 
