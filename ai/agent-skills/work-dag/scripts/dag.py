@@ -798,7 +798,7 @@ class Plan:
             "boundaries": boundaries,
             "documents": {
                 name: fingerprint(name, self.root)
-                for name in ("spec.md", "contracts.yaml", "pairs.csv")
+                for name in SEAL_DOCS
                 if (self.root / name).is_file()
             },
         }
@@ -2006,6 +2006,19 @@ def do_deliver(
                 f"{problem}; the claim changed while {key} was being verified, so nothing was "
                 "delivered",
             )
+        # Verification takes time, and a verify command or another worker can change files while
+        # it runs. The seal and the handoff are checked again here, under the lock, so what is
+        # logged is what was true at the moment of delivery.
+        if fresh.seal_problems():
+            return 1, f"{fresh.dispatch_refusal()}. It changed while {key} was being verified"
+        if handoff_ref:
+            problem = handoff_problem(plan.root / handoff_ref)
+            if problem:
+                return (
+                    1,
+                    f"{problem}; it changed while {key} was being verified, so nothing was "
+                    "delivered",
+                )
         live = fresh.claims()[key]
         claimed_agent = live.get("agent")
         resolved_agent = (
@@ -2180,6 +2193,8 @@ def do_pushback(
                     "by": by,
                     "cascade_from": key,
                     "reason": f"cascade from {key}: {reason}",
+                    # Which delivery this reopens, so the reopening can be attributed to it.
+                    "delivery_attempt": attempt_of(plan.latest_delivery(mid) or {}),
                 }
                 if mid in passed:
                     cascade["origin_reason"] = reason
@@ -2415,9 +2430,12 @@ REVIEW_DEFAULTS: dict[str, Any] = {
     "harness": "claude-code",
     "model": "claude-fable-5-2",
     "effort": "high",
-    "max_turns": 20,
-    "max_budget_usd": 3.0,
-    "timeout_s": 900.0,
+    # The configuration the reviewer was evaluated under (eval run `cc-fable-high`): its two
+    # cases used about $4 each at list price and up to eight minutes. A tighter budget would end
+    # a real review before its verdict and leave the gate incomplete.
+    "max_turns": 40,
+    "max_budget_usd": 8.0,
+    "timeout_s": 1500.0,
 }
 RESOLUTIONS = ("repaired", "invalid", "requirement-change")
 VERDICT_BLOCK_RE = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
@@ -2775,6 +2793,12 @@ def do_review_gate(
             outcome, reason = "stale", "the review's claim on the gate was released or replaced while it ran"
         elif changed:
             outcome, reason = "stale", f"reviewed inputs changed while the review ran: {', '.join(changed)}"
+        elif current.seal_problems():
+            outcome, reason = (
+                "stale",
+                "the plan stopped matching its seal while the review ran: "
+                + "; ".join(current.seal_problems()),
+            )
         else:
             outcome, reason = verdict["verdict"], ""
         per, block = work_digests(manifest)

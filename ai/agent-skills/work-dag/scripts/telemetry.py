@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -54,6 +55,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -95,6 +97,14 @@ def _secret(name: str, cred: str) -> str | None:
         except (OSError, subprocess.TimeoutExpired):
             pass
     return None
+
+
+LEGACY_HOST = "https://us.cloud.langfuse.com"
+
+
+def _host() -> str:
+    """The Langfuse instance exports go to, with or without credentials."""
+    return (os.environ.get("LANGFUSE_BASE_URL", "").strip() or DEFAULT_BASE_URL).rstrip("/")
 
 
 def credentials() -> tuple[str, str, str] | None:
@@ -286,8 +296,17 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
         harness = source.get("harness") or session.get("harness")
         model = source.get("model") or session.get("model")
         effort = source.get("effort") or (session.get("effort") if isinstance(session.get("effort"), str) else None)
-        cost = source.get("cost_usd") if isinstance(source.get("cost_usd"), (int, float)) else session.get("cost_usd")
-        basis = source.get("cost_basis") or session.get("cost_basis") or ("dispatcher-reported" if cost is not None else None)
+        # A cost the session's own record states comes first and keeps its own basis. A figure
+        # the dispatcher typed is used only when there is no measured one, and is labelled so.
+        measured, typed = session.get("cost_usd"), source.get("cost_usd")
+        if review is not None and isinstance(typed, (int, float)):
+            cost, basis = typed, source.get("cost_basis") or "sdk-list-price"
+        elif isinstance(measured, (int, float)):
+            cost, basis = measured, session.get("cost_basis") or "not-stated"
+        elif isinstance(typed, (int, float)):
+            cost, basis = typed, "dispatcher-reported"
+        else:
+            cost, basis = None, session.get("cost_basis") or source.get("cost_basis")
         details = usage_details(used)
         tags = [GROUPING, "workload:work-dag", "surface:work-dag", f"plan:{slug}", f"kind:{kind}", f"outcome:{outcome}"]
         tags += [f"{k}:{v}" for k, v in (("harness", harness), ("model", model), ("effort", effort)) if v]
@@ -356,22 +375,29 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
             )
         traces[tid] = {"node": node, "attempt": attempt, "outcome": outcome, "spans": spans}
 
+    claims: dict[tuple[str, str], dict] = {}  # every claim, by (node, attempt)
+    current: dict[str, str] = {}  # node -> trace id of its live delivery
+
     for event in plan.events:
         kind, node, at = event.get("event"), event.get("node"), str(event.get("at") or "")
         if not node:
             continue
         if kind == "claim":
             open_claim[node] = event
+            claims[(node, str(event.get("attempt") or "legacy"))] = event
         elif kind == "review":
-            claim = open_claim.get(node)
-            if claim:
-                outcome = f"review-{event.get('outcome')}"
-                close(node, claim, event, outcome, review=event)
-                tid = trace_id(slug, node, str(claim.get("attempt") or "legacy"))
-                score(tid, "dag_review_verdict", str(event.get("outcome")), "CATEGORICAL", at, str(event.get("review")))
-                score(tid, "dag_review_findings", len(event.get("findings") or []), "NUMERIC", at, str(event.get("review")))
-                if event.get("outcome") == "pass":
-                    deliveries[(node, str(claim.get("attempt") or "legacy"))] = tid
+            # A review belongs to the attempt it names. A late review of a replaced attempt is
+            # still a judgment and is sent as that attempt's, never as the newer one's.
+            attempt = str(event.get("attempt") or (open_claim.get(node) or {}).get("attempt") or "legacy")
+            claim = claims.get((node, attempt)) or {"at": event.get("at"), "attempt": attempt}
+            close(node, claim, event, f"review-{event.get('outcome')}", review=event)
+            tid = trace_id(slug, node, attempt)
+            score(tid, "dag_review_verdict", str(event.get("outcome")), "CATEGORICAL", at, str(event.get("review")))
+            score(tid, "dag_review_findings", len(event.get("findings") or []), "NUMERIC", at, str(event.get("review")))
+            if event.get("outcome") == "pass":
+                deliveries[(node, attempt)] = tid
+                current[node] = tid
+            if str((open_claim.get(node) or {}).get("attempt") or "legacy") == attempt:
                 open_claim.pop(node, None)
         elif kind == "deliver":
             claim = open_claim.pop(node, None)
@@ -383,6 +409,8 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
             close(node, claim, event, "delivered" if event.get("verify_ok") is not False else "verify-failed")
             tid = trace_id(slug, node, attempt)
             deliveries[(node, attempt)] = tid
+            if event.get("verify_ok") is not False:
+                current[node] = tid
             if plan.nodes.get(node, {}).get("verify"):
                 score(tid, "dag_verify", 1 if event.get("verify_ok") else 0, "BOOLEAN", at, "deliver")
             if plan.nodes.get(node, {}).get("kind") in {"task", "question"}:
@@ -392,8 +420,11 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
             if claim and event.get("via") != "review":
                 close(node, claim, event, "released")
         elif kind == "pushback":
+            # The delivery this reopens: the one it names, or the node's live delivery when the
+            # event carries no attempt (a cascade logged before attempts were recorded on them).
             attempt = event.get("delivery_attempt")
-            tid = deliveries.get((node, str(attempt))) if attempt else None
+            tid = (deliveries.get((node, str(attempt))) if attempt else None) or current.get(node)
+            current.pop(node, None)
             if tid and event.get("via") == "send-back":
                 score(tid, "dag_owner_verdict", "sent-back", "CATEGORICAL", at, str(event.get("send_back")))
             if tid:
@@ -408,25 +439,67 @@ def project(plan: Any, environment: str = DEFAULT_ENVIRONMENT) -> dict[str, Any]
 # --- sending, once -----------------------------------------------------------------------
 
 
-def _ledger(root: Path) -> tuple[Path, set[str]]:
+@contextmanager
+def _exporting(root: Path):
+    """One export at a time per plan. Two exports that both read the ledger before either wrote
+    to it would each send the same spans, and Langfuse would keep both copies."""
+    folder = root / ".telemetry"
+    folder.mkdir(exist_ok=True)
+    with open(folder / "export.lock", "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _ledger(root: Path) -> tuple[Path, set[str], set[str]]:
+    """(path, sent, unconfirmed). A trace is marked `trace-pending` before it is sent and `trace`
+    once Langfuse acknowledges it. A pending trace with no acknowledgement and no recorded
+    refusal is unconfirmed: the request may have arrived, so it is not sent again unasked."""
     path = root / ".telemetry" / "sent.jsonl"
     sent: set[str] = set()
+    pending: set[str] = set()
+    here = _host()
     if path.is_file():
         for raw in path.read_text(encoding="utf-8").splitlines():
             try:
                 row = json.loads(raw)
-                sent.add(f"{row['kind']}:{row['id']}")
+                kind, item = row["kind"], row["id"]
             except (json.JSONDecodeError, KeyError, TypeError):
                 continue
-    return path, sent
+            # The ledger is per Langfuse instance: what was sent to one host says nothing about
+            # another. Rows written before hosts were recorded went to the cloud project.
+            if (row.get("host") or LEGACY_HOST) != here:
+                continue
+            if kind == "trace-pending":
+                pending.add(item)
+            elif kind == "trace-not-sent":
+                pending.discard(item)
+            else:
+                sent.add(f"{kind}:{item}")
+                if kind == "trace":
+                    pending.discard(item)
+    return path, sent, pending
+
+
+def _not_delivered(status: int | None, detail: str) -> bool:
+    """Whether a failed send certainly did not reach Langfuse. A timeout after the request left
+    is not certain; a refused connection, an unresolved name or an HTTP error is."""
+    if isinstance(status, int):
+        return True
+    markers = ("No address associated", "Name or service not known", "Connection refused", "name resolution")
+    return any(m in detail for m in markers)
 
 
 def _record(path: Path, kind: str, ids: list[str], environment: str) -> None:
     path.parent.mkdir(exist_ok=True)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    host = _host()
     with open(path, "a", encoding="utf-8") as handle:
         for item in ids:
-            handle.write(json.dumps({"kind": kind, "id": item, "at": now, "environment": environment}) + "\n")
+            row = {"kind": kind, "id": item, "at": now, "environment": environment, "host": host}
+            handle.write(json.dumps(row) + "\n")
 
 
 def send_spans(creds: tuple[str, str, str], spans: list[dict[str, Any]]) -> tuple[bool, str]:
@@ -436,21 +509,49 @@ def send_spans(creds: tuple[str, str, str], spans: list[dict[str, Any]]) -> tupl
     return status == 200, f"{status}: {body}"[:300]
 
 
+def _send_trace(creds: tuple[str, str, str], spans: list[dict[str, Any]]) -> tuple[bool, bool, str]:
+    """(acknowledged, certainly not delivered, detail) for one trace's spans."""
+    status, body = request(
+        creds, "POST", "/otel/v1/traces", otlp(spans), {"x-langfuse-ingestion-version": "4"}
+    )
+    detail = f"{status}: {body}"[:300]
+    return status == 200, status != 200 and _not_delivered(status, detail), detail
+
+
 def send_scores(creds: tuple[str, str, str], scores: list[dict[str, Any]]) -> tuple[bool, str]:
     status, body = request(creds, "POST", "/scores", scores)
     ok = status in {200, 202}
     return ok, f"{status}: {body}"[:300]
 
 
-def export(plan_path: Path, environment: str = DEFAULT_ENVIRONMENT, dry_run: bool = False) -> dict[str, Any]:
-    """Send what has not been sent. Returns a summary; an export problem is data, not an error."""
+def export(
+    plan_path: Path,
+    environment: str = DEFAULT_ENVIRONMENT,
+    dry_run: bool = False,
+    resend_unconfirmed: bool = False,
+) -> dict[str, Any]:
+    """Send what has not been sent. Returns a summary; an export problem is data, not an error.
+
+    A trace is sent at most once unless its send is known to have failed. One whose send may or
+    may not have arrived (the process died, or the request timed out) is reported as
+    unconfirmed and left alone; `resend_unconfirmed` sends it again, accepting a possible
+    duplicate in Langfuse.
+    """
     import dag
 
     dag.clear_plan_cache()
     plan = dag.Plan(Path(plan_path))
+    with _exporting(plan.root):
+        return _export(plan, environment, dry_run, resend_unconfirmed)
+
+
+def _export(plan: Any, environment: str, dry_run: bool, resend_unconfirmed: bool) -> dict[str, Any]:
     projected = project(plan, environment)
-    ledger, sent = _ledger(plan.root)
-    new_traces = {t: v for t, v in projected["traces"].items() if f"trace:{t}" not in sent}
+    ledger, sent, unconfirmed = _ledger(plan.root)
+    held = set() if resend_unconfirmed else unconfirmed
+    new_traces = {
+        t: v for t, v in projected["traces"].items() if f"trace:{t}" not in sent and t not in held
+    }
     new_scores = [s for s in projected["scores"] if f"score:{s['id']}" not in sent]
     summary: dict[str, Any] = {
         "plan": projected["plan"],
@@ -461,12 +562,20 @@ def export(plan_path: Path, environment: str = DEFAULT_ENVIRONMENT, dry_run: boo
         "scores_new": len(new_scores),
         "sent_traces": 0,
         "sent_scores": 0,
+        "unconfirmed": sorted(
+            f"{projected['traces'][t]['node']}.{projected['traces'][t]['attempt']}"
+            for t in held
+            if t in projected["traces"]
+        ),
         "errors": [],
         "dry_run": dry_run,
     }
-    outbox = plan.root / ".telemetry"
-    outbox.mkdir(exist_ok=True)
-    (outbox / "last-export.json").write_text(
+    if summary["unconfirmed"]:
+        summary["errors"].append(
+            f"{len(summary['unconfirmed'])} trace(s) were started and never acknowledged; check "
+            "Langfuse, then run export with --resend-unconfirmed if they are absent"
+        )
+    (plan.root / ".telemetry" / "last-export.json").write_text(
         json.dumps({"traces": new_traces, "scores": new_scores}, indent=1) + "\n", encoding="utf-8"
     )
     if dry_run or not (new_traces or new_scores):
@@ -476,12 +585,17 @@ def export(plan_path: Path, environment: str = DEFAULT_ENVIRONMENT, dry_run: boo
         summary["errors"].append("Langfuse credentials are not available here; nothing was sent")
         return summary
     for tid, item in new_traces.items():
-        ok, detail = send_spans(creds, item["spans"])
+        _record(ledger, "trace-pending", [tid], environment)
+        ok, refused, detail = _send_trace(creds, item["spans"])
         if ok:
             _record(ledger, "trace", [tid], environment)
             summary["sent_traces"] += 1
+            continue
+        if refused:
+            _record(ledger, "trace-not-sent", [tid], environment)
         else:
-            summary["errors"].append(f"trace {item['node']}.{item['attempt']}: {detail}")
+            summary["unconfirmed"].append(f"{item['node']}.{item['attempt']}")
+        summary["errors"].append(f"trace {item['node']}.{item['attempt']}: {detail}")
     for start in range(0, len(new_scores), 50):
         batch = new_scores[start : start + 50]
         ok, detail = send_scores(creds, batch)
@@ -499,26 +613,43 @@ def readback(plan_path: Path) -> dict[str, Any]:
 
     dag.clear_plan_cache()
     plan = dag.Plan(Path(plan_path))
-    _, sent = _ledger(plan.root)
+    _, sent, unconfirmed = _ledger(plan.root)
     environments = set()
     ledger_path = plan.root / ".telemetry" / "sent.jsonl"
     if ledger_path.is_file():
         for raw in ledger_path.read_text(encoding="utf-8").splitlines():
             try:
-                environments.add(json.loads(raw).get("environment") or DEFAULT_ENVIRONMENT)
+                row = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if (row.get("host") or LEGACY_HOST) == _host():
+                environments.add(row.get("environment") or DEFAULT_ENVIRONMENT)
     environment = sorted(environments)[-1] if environments else DEFAULT_ENVIRONMENT
     projected = project(plan, environment)
     creds = credentials()
-    report: dict[str, Any] = {"plan": projected["plan"], "traces": [], "missing": [], "errors": []}
+    def label(tid: str) -> str:
+        return f"{projected['traces'][tid]['node']}.{projected['traces'][tid]['attempt']}"
+
+    report: dict[str, Any] = {
+        "plan": projected["plan"],
+        "traces": [],
+        # Ended attempts the log holds that were never sent: readback fails on these, so an
+        # empty ledger cannot read as a clean reconciliation.
+        "unexported": sorted(
+            label(t) for t in projected["traces"] if f"trace:{t}" not in sent and t not in unconfirmed
+        ),
+        "unconfirmed": sorted(label(t) for t in projected["traces"] if t in unconfirmed),
+        "missing": [],
+        "errors": [],
+    }
     if creds is None:
         report["errors"].append("Langfuse credentials are not available here")
         return report
     for tid, item in projected["traces"].items():
         if f"trace:{tid}" not in sent:
             continue
-        expected_scores = sorted(s["name"] for s in projected["scores"] if s["traceId"] == tid)
+        expected_scores = {s["name"]: _comparable(s["value"]) for s in projected["scores"] if s["traceId"] == tid}
+        expected_spans = sorted(s["spanId"] for s in item["spans"])
         status, body = request(creds, "GET", f"/v2/observations?traceId={tid}&fields=core,basic,usage&limit=100")
         time.sleep(READ_PAUSE_S)
         rows = body.get("data") if isinstance(body, dict) else None
@@ -527,22 +658,45 @@ def readback(plan_path: Path) -> dict[str, Any]:
             continue
         status, body = request(creds, "GET", f"/v3/scores?traceId={tid}&limit=100")
         time.sleep(READ_PAUSE_S)
-        got_scores = sorted(r.get("name") for r in body.get("data", [])) if isinstance(body, dict) else []
+        if not isinstance(body, dict) or not isinstance(body.get("data"), list):
+            report["errors"].append(f"scores {item['node']}: {status}: {str(body)[:200]}")
+            continue
+        found_scores = {
+            str(r.get("name")): _comparable(
+                r.get("stringValue") if r.get("stringValue") is not None else r.get("value")
+            )
+            for r in body["data"]
+        }
+        found_spans = sorted(str(r.get("id")) for r in rows)
         entry = {
             "trace": tid,
             "node": item["node"],
             "attempt": item["attempt"],
             "outcome": item["outcome"],
-            "observations_expected": len(item["spans"]),
-            "observations_found": len(rows),
+            "observations_expected": len(expected_spans),
+            "observations_found": len(found_spans),
             "types_found": sorted({str(r.get("type")) for r in rows}),
             "scores_expected": expected_scores,
-            "scores_found": got_scores,
+            "scores_found": found_scores,
         }
         report["traces"].append(entry)
-        if entry["observations_found"] != entry["observations_expected"] or got_scores != expected_scores:
+        # Identities and values are compared, not counts: the right number of the wrong
+        # observations, or a score with another value, is a mismatch.
+        if found_spans != expected_spans or found_scores != expected_scores:
             report["missing"].append(f"{item['node']}.{item['attempt']}")
     return report
+
+
+def _comparable(value: Any) -> str:
+    """Scores as text, with numbers normalised, so 1, 1.0 and "1" compare equal."""
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        return f"{float(value):g}"
+    try:
+        return f"{float(str(value)):g}"
+    except ValueError:
+        return str(value)
 
 
 def main() -> int:
@@ -551,13 +705,19 @@ def main() -> int:
     parser.add_argument("plan", type=Path)
     parser.add_argument("--environment", default=os.environ.get("WORK_DAG_ENVIRONMENT") or DEFAULT_ENVIRONMENT)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument(
+        "--resend-unconfirmed",
+        action="store_true",
+        help="send again traces whose earlier send was never acknowledged; may duplicate them",
+    )
     args = parser.parse_args()
     if args.verb == "export":
-        result = export(args.plan, args.environment, args.dry_run)
+        result = export(args.plan, args.environment, args.dry_run, args.resend_unconfirmed)
     else:
         result = readback(args.plan)
     print(json.dumps(result, indent=2))
-    return 1 if result.get("errors") or result.get("missing") else 0
+    failed = any(result.get(k) for k in ("errors", "missing", "unexported", "unconfirmed"))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

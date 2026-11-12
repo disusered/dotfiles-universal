@@ -43,6 +43,8 @@ Usage:
                score a review that already ran, from its receipt (a historical baseline)
   evals.py rescore <cases.yaml> [--out DIR]
                score every stored run again under the current cases file; launches nothing
+  evals.py publish <cases.yaml> [--out DIR]
+               rescore, and send every stored run's traces as well: once per Langfuse instance
   evals.py compare <out dir>
 """
 
@@ -366,9 +368,12 @@ def to_langfuse(
     return report
 
 
-def rescore(doc: dict[str, Any], out: Path) -> list[dict[str, Any]]:
+def rescore(doc: dict[str, Any], out: Path, publish: bool = False) -> list[dict[str, Any]]:
     """Recompute every stored run's scores under the current cases file. No session is launched:
-    the verdicts on disk are scored again, so all runs are judged by one rule."""
+    the verdicts on disk are scored again, so all runs are judged by one rule.
+
+    Scores are sent again, which overwrites them. With `publish`, the traces are sent too: use
+    it once per Langfuse instance, since a trace sent twice to one instance is kept twice."""
     cases = {c["id"]: c for c in doc["cases"]}
     summaries = []
     for path in sorted(out.glob("*/summary.json")):
@@ -386,7 +391,7 @@ def rescore(doc: dict[str, Any], out: Path) -> list[dict[str, Any]]:
             results.append(r)
         summary = summarize(old["label"], doc, old["config"], results, path.parent)
         summary["rescored"] = True
-        summary["langfuse"] = to_langfuse(old["label"], doc, results, scores_only=True)
+        summary["langfuse"] = to_langfuse(old["label"], doc, results, scores_only=not publish)
         path.write_text(json.dumps(summary, indent=2, default=str) + "\n", encoding="utf-8")
         summaries.append(summary)
     return summaries
@@ -415,7 +420,7 @@ def compare(out: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("verb", choices=["run", "import", "rescore", "compare"])
+    parser.add_argument("verb", choices=["run", "import", "rescore", "publish", "compare"])
     parser.add_argument("target", type=Path, help="the cases file, or for compare the results directory")
     parser.add_argument("--label")
     parser.add_argument("--harness", default=dag.REVIEW_DEFAULTS["harness"], choices=council.REVIEW_HARNESSES)
@@ -431,10 +436,10 @@ def main() -> int:
     if args.verb == "compare":
         print(compare(args.target))
         return 0
-    if args.verb == "rescore":
+    if args.verb in {"rescore", "publish"}:
         doc = load_cases(args.target)
         out = args.out or args.target.resolve().parent / "results"
-        for summary in rescore(doc, out):
+        for summary in rescore(doc, out, publish=args.verb == "publish"):
             print(json.dumps({k: summary[k] for k in ("label", "completed", "verdicts_correct", "findings_recalled", "unexpected_findings")}))
         print(compare(out))
         return 0
