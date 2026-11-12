@@ -218,6 +218,176 @@ def terminal_failure(run: Any) -> str | None:
     return None
 
 
+REVIEW_HARNESSES = ("claude-code", "codex", "agent-sdk")
+
+
+def _run_cli(argv: list[str], *, stdin: str, cwd: str | Path, timeout_s: float, env: dict[str, str]) -> dict[str, Any]:
+    """Run one non-interactive CLI session: (stdout, stderr, returncode, wall_ms, timed_out)."""
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            argv, input=stdin, capture_output=True, text=True, cwd=str(cwd), timeout=timeout_s, env=env
+        )
+        out, err, code, timed_out = proc.stdout, proc.stderr, proc.returncode, False
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err, code, timed_out = "", None, True
+    except OSError as exc:
+        return {"stdout": "", "stderr": f"{type(exc).__name__}: {exc}", "code": None, "wall_ms": 0, "timed_out": False}
+    return {
+        "stdout": out,
+        "stderr": err,
+        "code": code,
+        "wall_ms": int((time.monotonic() - t0) * 1000),
+        "timed_out": timed_out,
+    }
+
+
+def _subscription_env() -> dict[str, str]:
+    """The caller's environment without API keys, so a CLI session bills the signed-in plan."""
+    return {k: v for k, v in os.environ.items() if k not in {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}}
+
+
+def launch_review_claude_code(
+    *, prompt: str, system_prompt: str, model: str, effort: str, max_budget_usd: float,
+    timeout_s: float, cwd: str | Path, add_dirs: list[str] | None = None,
+) -> dict[str, Any]:
+    """One read-only review in Claude Code's print mode, on the signed-in subscription.
+
+    `--safe-mode` drops the user's CLAUDE.md, skills, hooks, plugins and MCP servers, and
+    `--restricted` removes the tools that run code and confines the file tools to the given
+    directories, so the reviewer sees the work and its criteria and nothing of the dispatcher's
+    setup. Print mode has no turn limit: the budget and the wall clock bound the session.
+    """
+    argv = [
+        "claude", "-p", "--safe-mode", "--restricted", "--strict-mcp-config",
+        "--disable-slash-commands", "--permission-prompts", "none",
+        "--tools", ",".join(REVIEW_TOOLS), "--output-format", "json",
+        "--model", model, "--effort", effort, "--max-budget-usd", str(max_budget_usd),
+        "--system-prompt", system_prompt,
+    ]
+    for extra in add_dirs or []:
+        argv += ["--add-dir", extra]
+    ran = _run_cli(argv, stdin=prompt, cwd=cwd, timeout_s=timeout_s, env=_subscription_env())
+    base: dict[str, Any] = {
+        "text": "", "meta": {}, "wall_ms": ran["wall_ms"], "caught_error": None,
+        "timed_out": ran["timed_out"], "tools": list(REVIEW_TOOLS),
+        "credential_ref": "claude-code:signed-in-account", "harness": "claude-code",
+    }
+    if ran["timed_out"]:
+        return base
+    try:
+        doc = json.loads(ran["stdout"])
+        if isinstance(doc, list):  # some versions print the event list; the result is last
+            doc = next(d for d in reversed(doc) if isinstance(d, dict) and d.get("type") == "result")
+        if not isinstance(doc, dict):
+            raise ValueError("not a result object")
+    except (ValueError, StopIteration):
+        tail = (ran["stderr"] or ran["stdout"] or "").strip()[-400:]
+        return {**base, "caught_error": f"claude exited {ran['code']} without a JSON result: {tail}"}
+    meta = {
+        "subtype": doc.get("subtype"),
+        "is_error": doc.get("is_error"),
+        "stop_reason": doc.get("stop_reason"),
+        "terminal_reason": doc.get("terminal_reason"),
+        "num_turns": doc.get("num_turns"),
+        "duration_ms": doc.get("duration_ms"),
+        "duration_api_ms": doc.get("duration_api_ms"),
+        "total_cost_usd": doc.get("total_cost_usd"),
+        "usage": doc.get("usage") or {},
+        "model_usage": doc.get("modelUsage") or doc.get("model_usage") or {},
+        "session_id": doc.get("session_id"),
+        "result": doc.get("result"),
+        "errors": doc.get("errors") or [],
+        # The CLI prices a subscription session at list rates; nothing was charged per token.
+        "cost_basis": "list-price-estimate-on-subscription",
+    }
+    return {**base, "text": str(doc.get("result") or "").strip(), "meta": meta}
+
+
+def launch_review_codex(
+    *, prompt: str, system_prompt: str, model: str | None, effort: str, timeout_s: float,
+    cwd: str | Path,
+) -> dict[str, Any]:
+    """One read-only review in `codex exec`, on the signed-in ChatGPT plan: a reviewer from a
+    different model family than a Claude builder. The sandbox is read-only, so it can read and
+    run read-only commands but cannot change the work it reviews."""
+    with tempfile.TemporaryDirectory(prefix="council-codex-") as tmp:
+        last = Path(tmp) / "last-message.md"
+        reasoning = "xhigh" if effort == "max" else effort
+        argv = [
+            "codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--json",
+            "-C", str(cwd), "-o", str(last),
+            "-c", f'model_reasoning_effort="{reasoning}"',
+        ]
+        if model:
+            argv += ["-m", model]
+        argv.append("-")
+        ran = _run_cli(
+            argv, stdin=f"{system_prompt}\n\n{prompt}", cwd=cwd, timeout_s=timeout_s, env=_subscription_env()
+        )
+        text = last.read_text(encoding="utf-8").strip() if last.is_file() else ""
+    base: dict[str, Any] = {
+        "text": text, "meta": {}, "wall_ms": ran["wall_ms"], "caught_error": None,
+        "timed_out": ran["timed_out"], "tools": ["codex sandbox: read-only"],
+        "credential_ref": "codex:signed-in-account", "harness": "codex",
+    }
+    if ran["timed_out"]:
+        return base
+    session, turns, failed = None, 0, None
+    usage = {"input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0}
+    for raw in ran["stdout"].splitlines():
+        try:
+            event = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind == "thread.started":
+            session = event.get("thread_id") or session
+        elif kind == "turn.completed":
+            turns += 1
+            used = event.get("usage") or {}
+            cached = int(used.get("cached_input_tokens") or 0)
+            usage["input_tokens"] += max(0, int(used.get("input_tokens") or 0) - cached)
+            usage["cache_read_input_tokens"] += cached
+            usage["output_tokens"] += int(used.get("output_tokens") or 0)
+        elif kind in {"turn.failed", "error"}:
+            failed = json.dumps(event.get("error") or event.get("message") or event)[:300]
+    if ran["code"] != 0 or failed:
+        tail = failed or (ran["stderr"] or "").strip()[-400:]
+        return {**base, "caught_error": f"codex exited {ran['code']}: {tail}"}
+    meta = {
+        "subtype": "success",
+        "is_error": False,
+        "terminal_reason": "completed",
+        "num_turns": turns,
+        "duration_ms": ran["wall_ms"],
+        "total_cost_usd": None,
+        "usage": usage,
+        "model_usage": {},
+        "session_id": session,
+        "result": text,
+        "errors": [],
+        "cost_basis": "subscription",
+    }
+    # The event stream does not name the model Codex chose; its rollout file does.
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import usage as session_usage
+
+        measured = session_usage.measure(str(session), "codex") if session else {}
+        if measured.get("usage_source") == "transcript":
+            meta["model"] = measured.get("model")
+            meta["usage"] = {**usage, **{k: measured[k] for k in session_usage.COUNTS if k in measured}}
+    except Exception:
+        pass
+    return {**base, "meta": meta}
+
+
 def launch_review(
     *,
     prompt: str,
@@ -229,14 +399,30 @@ def launch_review(
     timeout_s: float,
     cwd: str | Path,
     add_dirs: list[str] | None = None,
+    harness: str = "agent-sdk",
     op_vault: str = DEFAULT_OP_VAULT,
     op_item: str = DEFAULT_OP_ITEM,
 ) -> dict[str, Any]:
     """Launch one read-only review session for work-dag's `review-gate`.
 
-    Tools are fixed here, not chosen by the caller. Failures come back as data (`caught_error`,
+    `harness` picks what runs it: `claude-code` and `codex` are the CLIs on their signed-in
+    subscriptions; `agent-sdk` is the Agent SDK on a metered API key from 1Password. Tools are
+    fixed here, not chosen by the caller. Failures come back as data (`caught_error`,
     `timed_out`, missing `meta`) for `terminal_failure` to refuse; nothing raises.
     """
+    if harness == "claude-code":
+        return launch_review_claude_code(
+            prompt=prompt, system_prompt=system_prompt, model=model, effort=effort,
+            max_budget_usd=max_budget_usd, timeout_s=timeout_s, cwd=cwd, add_dirs=add_dirs,
+        )
+    if harness == "codex":
+        return launch_review_codex(
+            prompt=prompt, system_prompt=system_prompt,
+            # A Claude model id, or the placeholder for "whatever Codex is configured to use",
+            # means: let Codex pick its own model.
+            model=None if (model.startswith("claude") or model == "codex-default") else model,
+            effort=effort, timeout_s=timeout_s, cwd=cwd,
+        )
     base: dict[str, Any] = {
         "text": "",
         "meta": {},
@@ -245,6 +431,7 @@ def launch_review(
         "timed_out": False,
         "tools": list(REVIEW_TOOLS),
         "credential_ref": None,
+        "harness": "agent-sdk",
     }
     try:
         api_key, base["credential_ref"] = load_api_key_in_memory(op_vault, op_item)

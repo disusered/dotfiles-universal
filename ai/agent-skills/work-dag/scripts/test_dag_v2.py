@@ -1425,6 +1425,92 @@ class TestWorkDagV2(unittest.TestCase):
         self.assertIn("carlos: the totals are wrong", reviewer.calls[0]["prompt"])
         self.assertEqual(dag.Plan(p_path).findings("block-gate"), ([], []))
 
+    # --- defects a second-family reviewer found in the evaluation cases -------
+
+    def test_reordering_declared_files_is_not_changed_work(self) -> None:
+        p_path = self.gate_plan()
+        data = yaml.safe_load(p_path.read_text(encoding="utf-8"))
+        data["nodes"]["step-a"]["files"] = ["a.txt", "extra.txt"]
+        write_yaml(p_path, data)
+        (p_path.parent / "extra.txt").write_text("extra", encoding="utf-8")
+        build(p_path, "step-a", self.art_a, "alpha")
+        build(p_path, "step-b", self.art_b, "beta")
+        before, _ = dag.work_digests(dag.Plan(p_path).review_manifest("block-gate"))
+        data["nodes"]["step-a"]["files"] = ["extra.txt", "a.txt"]
+        write_yaml(p_path, data)
+        dag.clear_plan_cache()
+        after, _ = dag.work_digests(dag.Plan(p_path).review_manifest("block-gate"))
+        self.assertEqual(before, after)
+
+    def test_a_tree_identity_covers_linked_and_unreadable_folders(self) -> None:
+        tree = self.base / "tree"
+        (tree / "real").mkdir(parents=True)
+        (tree / "real" / "f.txt").write_text("x", encoding="utf-8")
+        one, two = self.base / "one", self.base / "two"
+        one.mkdir()
+        two.mkdir()
+        (tree / "linked").symlink_to(one)
+        first = dag.fingerprint(str(tree), self.base)
+        self.assertTrue(first["sha256"])
+        # Repointing a linked folder is a change, though nothing inside the tree's own files moved.
+        (tree / "linked").unlink()
+        (tree / "linked").symlink_to(two)
+        self.assertNotEqual(dag.fingerprint(str(tree), self.base)["sha256"], first["sha256"])
+        # A folder that cannot be read leaves the whole tree without an identity.
+        locked = tree / "locked"
+        locked.mkdir()
+        (locked / "g.txt").write_text("y", encoding="utf-8")
+        locked.chmod(0)
+        try:
+            got = dag.fingerprint(str(tree), self.base)
+            if os.geteuid() != 0:
+                self.assertIsNone(got["sha256"])
+                self.assertIn("unreadable folder", got["unpinned"])
+        finally:
+            locked.chmod(0o755)
+
+    def test_owner_send_back_of_a_gate_outcome_reaches_above_an_earlier_gate(self) -> None:
+        plan_dir = self.base / "two-gates"
+        p_path = plan_dir / "plan.yaml"
+        gate = {"kind": "gate", "done_when": "the block holds"}
+        write_yaml(p_path, {"title": "Two gates", "owner": "carlos", "nodes": {
+            "base": {**task("Base"), "files": ["base.txt"]},
+            "gate-one": {**gate, "title": "Gate one", "after": ["base"]},
+            "top": {**task("Top", ("gate-one",)), "files": ["top.txt"]},
+            "gate-out": {**gate, "title": "Outcome gate", "after": ["top"]},
+        }})
+        base, top = plan_dir / "base.txt", plan_dir / "top.txt"
+        build(p_path, "base", base, "base v1")
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "gate-one", launcher=FakeReviewer("pass"))[0], 0)
+        build(p_path, "top", top, "top v1")
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "gate-out", launcher=FakeReviewer("pass"))[0], 0)
+        shown = dag.attempt_of(dag.Plan(p_path).latest_delivery("gate-out"))
+        code, msg = dag.do_send_back(dag.Plan(p_path), "gate-out", shown, "the base figures are wrong")
+        self.assertEqual(code, 0, msg)
+
+        # The defect is above gate-one. The owner's verdict on the outcome reaches it.
+        code, msg = dag.do_pushback(dag.Plan(p_path), "base", "gate-out", "carlos: the base figures are wrong")
+        self.assertEqual(code, 0, msg)
+        self.assertIn("cascaded to: gate-one, top", msg)
+        self.assertEqual(dag.Plan(p_path).findings("gate-one")[0][0]["id"], "UP")
+
+        # Handing in the same bytes everywhere repairs nothing, and no review runs.
+        build(p_path, "base", base, "base v1")
+        idle = FakeReviewer("pass")
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "gate-one", launcher=idle)[0], 1)
+        self.assertEqual(idle.calls, [])
+
+        # The repair is upstream only. Both gates review, though "top" is byte-identical.
+        self.assertEqual(dag.do_pushback(dag.Plan(p_path), "base", "gate-one", "repair the figures")[0], 0)
+        build(p_path, "base", base, "base v2, figures corrected")
+        self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "gate-one", launcher=FakeReviewer("pass"))[0], 0)
+        build(p_path, "top", top, "top v1")
+        final = FakeReviewer("pass")
+        code, msg = dag.do_review_gate(dag.Plan(p_path), "gate-out", launcher=final)
+        self.assertEqual(code, 0, msg)
+        self.assertIn("the base figures are wrong", final.calls[0]["prompt"])
+        self.assertEqual(dag.Plan(p_path).state("gate-out"), "review")
+
     def test_a_delegated_acceptance_says_who_ran_it(self) -> None:
         p_path = self.built_block()
         self.assertEqual(dag.do_review_gate(dag.Plan(p_path), "block-gate", launcher=FakeReviewer("pass"))[0], 0)

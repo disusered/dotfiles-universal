@@ -139,8 +139,15 @@ TOOLS = [
         "ends (minutes): raise the client's tool timeout or run `dag.py <plan> review-gate <id>`.",
         {
             "id": NODE,
+            "harness": {
+                "type": "string",
+                "enum": ["claude-code", "codex", "agent-sdk"],
+                "description": "What runs the reviewer. claude-code (default) and codex use "
+                "their signed-in subscriptions; codex is a different model family from a Claude "
+                "builder. agent-sdk uses a metered API key.",
+            },
             "model": {"type": "string", "description": "Optional reviewer model id"},
-            "effort": {"type": "string", "enum": ["low", "medium", "high", "max"]},
+            "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
             "max_turns": {"type": "integer"},
             "max_budget_usd": {"type": "number"},
             "timeout_s": {"type": "number", "description": "Wall-clock limit in seconds"},
@@ -273,6 +280,7 @@ def call(name: str, args: dict) -> tuple[int, str]:
             max_turns=args.get("max_turns"),
             max_budget_usd=args.get("max_budget_usd"),
             timeout_s=args.get("timeout_s"),
+            harness=args.get("harness"),
         )
     if name == "pushback":
         if args.get("by") not in plan.nodes:

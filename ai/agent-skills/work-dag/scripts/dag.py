@@ -303,12 +303,20 @@ def fingerprint(ref: str, root: Path, alt_root: Path | None = None) -> dict[str,
         if path.is_dir():
             plan_root = root.resolve()
             entries: list[str] = []
-            for cur, dirs, files in os.walk(path):
+            unreadable: list[OSError] = []
+            for cur, dirs, files in os.walk(path, onerror=unreadable.append):
                 here = Path(cur)
                 # The engine's own files in the plan folder change on every event; they are
                 # never part of the reviewed work.
                 owned = ENGINE_FILES if here.resolve() == plan_root else set()
                 dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and d not in owned]
+                # A linked folder is not walked. Its target is part of the identity, so that
+                # repointing it reads as a change instead of going unseen.
+                entries += [
+                    f"{(here / d).relative_to(path).as_posix()}\0link:{os.readlink(here / d)}"
+                    for d in dirs
+                    if (here / d).is_symlink()
+                ]
                 for name in files:
                     item = here / name
                     if name in owned or not item.is_file():
@@ -321,6 +329,15 @@ def fingerprint(ref: str, root: Path, alt_root: Path | None = None) -> dict[str,
                             "sha256": None,
                             "unpinned": f"more than {MAX_TREE_FILES} files",
                         }
+            if unreadable:
+                # A subtree the engine could not read has no identity: a change inside it would
+                # go unseen, so the whole tree is reported as not covered.
+                return {
+                    **out,
+                    "type": "dir",
+                    "sha256": None,
+                    "unpinned": f"{len(unreadable)} unreadable folder(s), first: {unreadable[0].filename}",
+                }
             digest = hashlib.sha256("\n".join(sorted(entries)).encode("utf-8")).hexdigest()
             return {**out, "type": "dir", "sha256": digest, "files": len(entries)}
     except OSError as exc:
@@ -347,7 +364,12 @@ def work_digests(manifest: dict[str, Any]) -> tuple[dict[str, str], str]:
     def identity(n: dict[str, Any]) -> dict[str, Any]:
         out: dict[str, Any] = {
             "link": content(n["link"], with_path=False),
-            "files": [content(f, with_path=True) for f in n["declared_files"]],
+            # Ordered by path: listing the same files in another order in plan.yaml is not a
+            # change to the work.
+            "files": sorted(
+                (content(f, with_path=True) for f in n["declared_files"]),
+                key=lambda f: str((f or {}).get("path")),
+            ),
         }
         # Present only for deliveries that carry a handoff, so the identity of work delivered
         # before handoffs existed is unchanged. A handoff is where a rebuttal's evidence goes, so
@@ -803,6 +825,9 @@ class Plan:
                 "work_at_finding": work_at,
                 "reviewed": reviewed,
                 "source": source,
+                # For the owner's verdict on a gate outcome: every ancestor's work as it was
+                # shown, so a defect upstream of an earlier gate can be reopened and repaired.
+                "ancestor_work": event.get("ancestor_work") or {},
             }
 
         for event in self.history(gate):
@@ -946,6 +971,30 @@ class Plan:
                 "Nothing was changed"
             )
         return None
+
+    def delivered_identity(self, key: str) -> str | None:
+        """Identity of one node's current delivery: its link, declared files and handoff."""
+        delivery = self.latest_delivery(key)
+        node = self.nodes.get(key) or {}
+        if not delivery or node.get("kind") == "subplan":
+            return None
+        alt = git_toplevel(self.root)
+        link = fingerprint(str(delivery.get("link", "")), self.root, alt)
+        return canonical_digest(
+            {
+                "link": [link.get("type"), link.get("sha256")],
+                "files": sorted(
+                    [str(f), fingerprint(str(f), self.root, alt).get("sha256")]
+                    for f in node.get("files") or []
+                ),
+                "handoff": delivery.get("handoff_sha256"),
+                "review": delivery.get("review"),
+            }
+        )
+
+    def ancestor_identities(self, key: str) -> dict[str, str]:
+        out = {a: self.delivered_identity(a) for a in self.ancestors(key)}
+        return {a: digest for a, digest in out.items() if digest}
 
     def findings_against(self, key: str) -> list[dict]:
         """Open findings of downstream gates that name this node or cover it as part of a block."""
@@ -2017,11 +2066,17 @@ def unrepaired_findings(
     if not open_:
         return []
     per, block = work_digests(manifest or plan.review_manifest(gate))
-    return [
-        f
-        for f in open_
-        if (per.get(f["node"]) if f.get("node") else block) == f["work_at_finding"]
-    ]
+    now = plan.ancestor_identities(gate)
+
+    def unchanged(f: dict) -> bool:
+        if (per.get(f["node"]) if f.get("node") else block) != f["work_at_finding"]:
+            return False
+        # The owner's verdict covered everything the outcome rests on. A repair above an
+        # earlier gate leaves this gate's own block as it was, and is still a repair.
+        shown = f.get("ancestor_work") or {}
+        return not any(now.get(a) != digest for a, digest in shown.items())
+
+    return [f for f in open_ if unchanged(f)]
 
 
 def do_pushback(
@@ -2052,12 +2107,27 @@ def do_pushback(
             # reviewed node that needs repair. A node delivered changed since the review, or one
             # that review never covered, is newer than the finding and stays as it is.
             per, _ = work_digests(plan.review_manifest(by))
-            covering = [f for f in plan.findings(by)[0] if finding_covers(f, key)]
+            open_findings = plan.findings(by)[0]
+            covering = [f for f in open_findings if finding_covers(f, key)]
             backing = [
                 f
                 for f in covering
                 if per.get(key) and per[key] == (f.get("reviewed") or {}).get(key)
             ]
+            if not backing:
+                # The owner sent back this gate's outcome. That verdict reaches every ancestor
+                # as it was shown, including work above an earlier gate.
+                current = plan.delivered_identity(key)
+                upstream = [
+                    f
+                    for f in open_findings
+                    if f.get("source") == "owner"
+                    and current
+                    and (f.get("ancestor_work") or {}).get(key) == current
+                ]
+                if upstream:
+                    covering, backing = upstream, upstream
+                    per = {**per, key: current}
             if not backing:
                 why = (
                     f"{key}'s delivered work has changed since "
@@ -2318,6 +2388,8 @@ def do_send_back(
             event["evidence_identity"] = fingerprint(link, plan.root)
         if is_gate:
             event["work"], event["block_work"] = work_digests(fresh.review_manifest(key))
+            # The owner judged the whole outcome, so the defect may lie above an earlier gate.
+            event["ancestor_work"] = fresh.ancestor_identities(key)
         log_event(plan.root, event)
     lines = [f"{key} sent back by {fresh.owner} (delivery attempt {shown}): {event['reason']}"]
     if is_gate:
@@ -2338,6 +2410,9 @@ def do_send_back(
 # --- launched gate reviews ---------------------------------------------------
 
 REVIEW_DEFAULTS: dict[str, Any] = {
+    # What runs the reviewer. `claude-code` and `codex` are the CLIs on their signed-in
+    # subscriptions; `agent-sdk` is the Agent SDK on a metered API key from 1Password.
+    "harness": "claude-code",
     "model": "claude-fable-5-2",
     "effort": "high",
     "max_turns": 20,
@@ -2617,7 +2692,11 @@ def do_review_gate(
     if not verify_ok:
         return 1, f"{key}: the gate's own verify fails, so no review was launched\n{verify_err}".rstrip()
 
-    agent = f"launched-review:{settings['model']}"
+    if settings["harness"] not in council.REVIEW_HARNESSES:
+        return 1, f"--harness must be one of {', '.join(council.REVIEW_HARNESSES)} for a review"
+    if settings["harness"] == "codex" and str(settings["model"]).startswith("claude"):
+        settings["model"] = "codex-default"
+    agent = f"launched-review:{settings['harness']}:{settings['model']}"
     with locked(root):
         clear_plan_cache()
         fresh = Plan(plan.path)
@@ -2667,6 +2746,7 @@ def do_review_gate(
             timeout_s=settings["timeout_s"],
             cwd=str(git_toplevel(root) or root),
             add_dirs=add_dirs,
+            harness=settings["harness"],
         )
     except BaseException as exc:  # a failed launch is an incomplete review, never a pass
         run = {"text": "", "meta": {}, "caught_error": f"launcher raised {type(exc).__name__}: {exc}"}
@@ -2783,8 +2863,24 @@ def do_review_gate(
                 "receipt": str(receipt_path),
                 "receipt_sha256": sha256_file(receipt_path),
                 "model": settings["model"],
+                "harness": settings["harness"],
+                "effort": settings["effort"],
                 "session_id": meta.get("session_id"),
                 "cost_usd": cost if isinstance(cost, (int, float)) else None,
+                "cost_basis": meta.get("cost_basis")
+                or ("sdk-list-price" if isinstance(cost, (int, float)) else "not-stated"),
+                "usage": {
+                    name: usage[name]
+                    for name in (
+                        "input_tokens",
+                        "cache_creation_input_tokens",
+                        "cache_read_input_tokens",
+                        "output_tokens",
+                    )
+                    if isinstance(usage.get(name), int)
+                },
+                "num_turns": meta.get("num_turns"),
+                "wall_ms": run.get("wall_ms"),
             },
             refresh_dashboard=False,
         )
@@ -3160,6 +3256,7 @@ def main() -> int:
                     max_turns=args.max_turns,
                     max_budget_usd=args.max_budget_usd,
                     timeout_s=args.timeout,
+                    harness=args.harness,
                 ),
                 "resolve-finding": lambda: do_resolve_finding(
                     plan, args.id, args.finding, args.resolution, args.link, args.reason
