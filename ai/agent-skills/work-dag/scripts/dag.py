@@ -873,11 +873,15 @@ class Plan:
     def findings(self, gate: str) -> tuple[list[dict], list[dict]]:
         """(open, owner-resolved) findings of this gate's launched reviews since its last pass.
 
-        A finding is raised by a `review` event with outcome `findings`, or by the owner sending
-        back this gate's delivered outcome. Only two things close it: a later review that passes
-        (which the engine launches only once the finding's work has changed), or a
-        `finding_resolved` event recorded by the owner on evidence. Each finding keeps `reviewed`,
-        the per-node identity of the work it was raised against.
+        A finding is raised by a `review` event with outcome `findings`, by the owner sending back
+        this gate's delivered outcome, or by a downstream pushback that reopens work this gate had
+        passed. Three things close one. A later review that passes closes every open finding. A
+        later review that reports findings closes each reviewer's finding it does not raise
+        again; the owner's findings and downstream ones wait for a pass. A `finding_resolved`
+        event, recorded by the owner on evidence, closes the one it names. The engine launches a
+        review only once every open finding's work has changed. Each finding keeps `reviewed`,
+        the per-node identity of the work it was raised against. The second value returned lists
+        findings closed without a pass, with who closed each and why.
         """
         open_: dict[str, dict] = {}
         resolved: list[dict] = []
@@ -1799,8 +1803,9 @@ def do_brief(plan: Plan, key: str) -> tuple[int, str]:
             for f in against
         ]
         out += [
-            "A finding closes when the delivered work changes and a later review passes, or when "
-            f"{plan.owner} resolves it on evidence. Redelivering the same bytes does not close it. "
+            "A finding closes when the delivered work changes and a later review does not raise "
+            f"it again, or when {plan.owner} resolves it on evidence. Redelivering the same bytes "
+            "does not close it. "
             "If a finding is wrong, add the evidence that shows it (a reproduction, a test, the "
             "lines that handle it) to what you deliver; the next launched review decides.",
             "",
@@ -3074,8 +3079,8 @@ def do_review_gate(
             for f in findings
         ]
         lines.append(
-            "A finding stays open until its work changes and a later review passes, or "
-            f"{plan.owner} resolves it on evidence."
+            "A finding stays open until its work changes and a later review does not raise it "
+            f"again, or {plan.owner} resolves it on evidence."
         )
         return 1, "\n".join(lines + [tail])
     if outcome == "stale":

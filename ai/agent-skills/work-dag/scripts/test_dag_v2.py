@@ -1912,10 +1912,16 @@ class TestMeasurement(unittest.TestCase):
             sent.append(spans[0]["traceId"])
             return send(spans) if send else (True, False, "200")
 
+        self.scores_sent: list[dict] = []
+
+        def fake_scores(creds, scores):
+            self.scores_sent.extend(scores)
+            return True, "202"
+
         patches = [
             mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")),
             mock.patch.object(telemetry, "_send_trace", side_effect=fake_trace),
-            mock.patch.object(telemetry, "send_scores", return_value=(True, "202")),
+            mock.patch.object(telemetry, "send_scores", side_effect=fake_scores),
         ]
         for p in patches:
             p.start()
@@ -1926,8 +1932,39 @@ class TestMeasurement(unittest.TestCase):
         sent = self.exporting()
         first = telemetry.export(self.p_path)
         self.assertEqual((first["sent_traces"], first["errors"]), (5, []))
+        # Every judgment the log holds went out with the traces, each exactly once.
+        expected = telemetry.project(dag.Plan(self.p_path))["scores"]
+        self.assertEqual((first["scores_new"], first["sent_scores"]), (len(expected), len(expected)))
+        self.assertEqual(sorted(s["id"] for s in self.scores_sent), sorted(s["id"] for s in expected))
+        self.assertEqual(len({s["id"] for s in self.scores_sent}), len(self.scores_sent))
+        self.assertEqual(
+            sorted({s["name"] for s in self.scores_sent}),
+            ["dag_handoff", "dag_reopened", "dag_review_findings", "dag_review_verdict", "dag_verify"],
+        )
         again = telemetry.export(self.p_path)
         self.assertEqual((again["traces_new"], again["sent_traces"], len(sent)), (0, 0, 5))
+        self.assertEqual((again["scores_new"], again["sent_scores"], len(self.scores_sent)), (0, 0, len(expected)))
+        mock.patch.stopall()
+
+        # A judgment recorded later is sent on the next export, alone.
+        self.log({"event": "claim", "node": "build", "attempt": "a9", "agent": "w"},
+                 {"event": "release", "node": "build", "attempt": "a9", "via": "token"})
+        self.exporting()
+        later = telemetry.export(self.p_path)
+        self.assertEqual((later["sent_traces"], later["sent_scores"], self.scores_sent), (1, 0, []))
+        mock.patch.stopall()
+        # A refused score batch is not recorded as sent, and goes out next time.
+        self.log({"event": "claim", "node": "build", "attempt": "a8", "agent": "w"},
+                 {"event": "deliver", "node": "build", "attempt": "a8", "link": "out.txt", "verify_ok": True})
+        with mock.patch.object(telemetry, "credentials", return_value=("https://lf.test", "pk", "sk")), \
+                mock.patch.object(telemetry, "_send_trace", return_value=(True, False, "200")), \
+                mock.patch.object(telemetry, "send_scores", return_value=(False, "500: down")):
+            refused = telemetry.export(self.p_path)
+        self.assertEqual((refused["sent_scores"], len(refused["errors"])), (0, 1))
+        self.exporting()
+        retried = telemetry.export(self.p_path)
+        self.assertEqual((retried["sent_traces"], retried["sent_scores"]), (0, 2))
+        self.assertEqual(sorted(s["name"] for s in self.scores_sent), ["dag_handoff", "dag_verify"])
         mock.patch.stopall()
 
         # A send that timed out may have arrived: it is held, reported, and not sent again.
@@ -1956,7 +1993,7 @@ class TestMeasurement(unittest.TestCase):
 
         # The ledger is per Langfuse instance: another host has received nothing yet.
         with mock.patch.dict(os.environ, {"LANGFUSE_BASE_URL": "https://other.test"}):
-            self.assertEqual(telemetry.export(self.p_path, dry_run=True)["traces_new"], 7)
+            self.assertEqual(telemetry.export(self.p_path, dry_run=True)["traces_new"], 9)
         self.assertTrue(telemetry._not_delivered(None, "URLError: [Errno -5] No address associated with hostname"))
         self.assertFalse(telemetry._not_delivered(None, "TimeoutError: timed out"))
 
