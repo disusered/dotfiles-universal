@@ -9,10 +9,10 @@ linux:
       # OptChat is our own reviewed copy; see README for provenance.
       (cd ~/.dotfiles/ai/pi/extensions/optchat && npm ci --ignore-scripts --no-audit --no-fund)
       pi install ~/.dotfiles/ai/pi/extensions/optchat
-      # Unlicensed upstream, so installed from git pinned to the reviewed commit.
-      pi install git:github.com/aliceisjustplaying/pi-you-should-know@1322e7410e7b3f08bf4bd03ab9728d996c647d0c
       pi install npm:pi-notify@1.4.0
       pi install npm:@bacnh85/pi-checkpoint@0.1.9
+      # Claude Code subscription provider; not on npm, so pinned to the reviewed commit.
+      pi install git:github.com/earendil-works/pi-claude-code@d5b5e04c314d3452d357174d16d10dda34daa2d2
       pi mcp add brain-portal --url http://127.0.0.1:1937/v1/mcp
       pi mcp add xbol-knowledge --url http://127.0.0.1:1934/v1/mcp
       pi mcp add iteramind-knowledge --url https://okf.iteramind.dev/mcp

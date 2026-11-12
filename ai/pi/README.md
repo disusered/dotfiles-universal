@@ -21,9 +21,13 @@ Profile data lives in `~/.optchat/profiles/<name>/`.
 
 ## Other extensions
 
-- `pi-you-should-know`: no license upstream, so it is installed from git,
-  pinned to reviewed commit `1322e74`, not copied here.
 - `pi-notify@1.4.0`, `@bacnh85/pi-checkpoint@0.1.9`: pinned npm packages.
+- `pi-claude-code` (MIT): adds the "Claude Code Subscription (Experimental)"
+  provider, which sends model requests through the `claude` CLI on the
+  current Claude Code login. Installed from git, pinned to reviewed commit
+  `d5b5e04`. Reviewed: no runtime dependencies, no `eval`, no credential
+  reads; it only spawns `claude`, and its relay listens on 127.0.0.1 and
+  forwards only to `https://api.anthropic.com`.
 
 `dot.yaml` registers three MCP servers over HTTP: `brain-portal` and
 `xbol-knowledge` on their loopback services, and `iteramind-knowledge` at
