@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gcloud": {
+      "command": "gcloud-mcp",
+      "args": ["xbol"]
+    }
+  }
+}

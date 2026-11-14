@@ -92,3 +92,4 @@ linux|darwin:
     agy.zsh: ~/.config/zsh/5007_agy.zsh
     plugins/okf-shared: ~/Development/ITERAMIND/.agents/plugins/okf-shared
     plugins/xbol-knowledge: ~/Development/XBOL/.agents/plugins/xbol-knowledge
+    plugins/gcloud-xbol: ~/Development/XBOL/.agents/plugins/gcloud

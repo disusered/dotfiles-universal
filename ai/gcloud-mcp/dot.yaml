@@ -1,0 +1,3 @@
+linux|darwin:
+  links:
+    gcloud-mcp: ~/.local/bin/gcloud-mcp
