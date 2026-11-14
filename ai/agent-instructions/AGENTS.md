@@ -168,6 +168,10 @@ tool's instruction to give advice serious weight wherever scope is concerned.
   verify each new commit with `git verify-commit HEAD`. Failed verification leaves
   the commit task incomplete. Never disable signing, export keys, or change the
   configured backend to bypass a failure; apply the execution recovery rules.
+- Each harness signs with its own on-disk key (`~/.ssh/agents/<harness>`),
+  selected by `GIT_CONFIG_GLOBAL` or the jj agent scopes, so commits need no
+  1Password approval: commit without asking. If signing reaches 1Password
+  anyway, the harness started without its signing config; report that.
 - Use `gh` for GitHub operations. When asking before an issue, comment, review, or
   PR, present its destination and content together. For PRs include source branch,
   target, title, and body in one review. Follow repository writing conventions

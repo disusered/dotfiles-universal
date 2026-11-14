@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Antigravity
+Comment=Experience liftoff
+GenericName=Agentic Platform
+# Shadows /usr/share/applications/antigravity.desktop so the desktop app's
+# agents sign commits with ~/.ssh/agents/antigravity instead of 1Password.
+Exec=env GIT_CONFIG_GLOBAL=/home/carlos/.dotfiles/tools/git/agents/antigravity.gitconfig /usr/bin/antigravity %U
+Icon=antigravity
+Type=Application
+StartupNotify=false
+StartupWMClass=Antigravity
+Categories=Development;Utility;

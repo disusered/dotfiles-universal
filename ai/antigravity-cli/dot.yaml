@@ -10,8 +10,9 @@ linux|darwin:
       fi
 
       chmod +x "$HOME/.dotfiles/ai/antigravity-cli/title.sh"
+      chmod +x "$HOME/.dotfiles/ai/antigravity-cli/git.sh"
 
-      mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli"
+      mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli" "$HOME/.gemini/antigravity/bin"
       ln -sfn "$HOME/.agents/skills" "$HOME/.gemini/config/skills"
       ln -sfn "$HOME/.agents/skills" "$HOME/.gemini/antigravity-cli/skills"
 
@@ -89,7 +90,9 @@ linux|darwin:
   links:
     skills.json: ~/.gemini/config/skills.json
     title.sh: ~/.gemini/antigravity-cli/title.sh
+    git.sh: ~/.gemini/antigravity/bin/git
     agy.zsh: ~/.config/zsh/5007_agy.zsh
+    antigravity.desktop: ~/.local/share/applications/antigravity.desktop
     plugins/okf-shared: ~/Development/ITERAMIND/.agents/plugins/okf-shared
     plugins/xbol-knowledge: ~/Development/XBOL/.agents/plugins/xbol-knowledge
     plugins/gcloud-xbol: ~/Development/XBOL/.agents/plugins/gcloud
