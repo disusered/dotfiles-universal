@@ -12,7 +12,7 @@ linux[whoami.distro^="Arch"]:
       podman pull docker.io/library/redis:7-alpine
       podman pull cgr.dev/chainguard/minio@sha256:a697f71bfd66a04519dcab6c68991fc29da077969eac3af5e26983e81e44a16a
       systemctl --user daemon-reload
-      systemctl --user restart langfuse.service
+      systemctl --user restart langfuse.service langfuse-worker.service
       systemctl --user enable --now langfuse-backup.timer
     depends:
       - /packages/podman

@@ -45,13 +45,6 @@ approves an item, reuse that approval for the unchanged action.
   Slack. Use normal Markdown links for other URLs.
 - When asked for links, ids or values already established in the conversation,
   give them at once; do not re-check what has already been verified.
-- Deliver the full requested scope. Splitting the work into phases is fine;
-  dropping or deferring any requested item needs the user's explicit OK, with the
-  item named. Don't call work a slice, MVP, or first rung unless the user did.
-  Make routine choices from context.
-- Every plan and every final report ends with a "Deferred" list naming each
-  requested item not done, and each one needs the user's sign-off. If nothing was
-  deferred, write "Deferred: none".
 - Carry the objective, decisions, and corrections through follow-ups. Apply
   corrections to the affected work. Reopen settled decisions only for new material
   evidence or an execution boundary; state technical concerns briefly with evidence.
@@ -60,6 +53,17 @@ approves an item, reuse that approval for the unchanged action.
   continue unless the active mode restricts execution.
 - Lead with the answer or outcome. Use concise paragraphs and plain language;
   use lists or headings when they clarify the content. Match detail to the task.
+- When `brain-portal` (`artifacts_publish`) is available and the task produces a
+  structured plan (`plan`), grilling interview (`grilling`), session handoff
+  (`handoff`), completed work delivery (`delivery`), architecture walkthrough
+  (`explainer`), or research/investigation report (`findings`), publish it directly
+  as a Decision 0117 Session Document Artifact without waiting to be asked. Reply
+  in chat with only the returned `terminalLine`, the Portal link
+  (`https://brain.disusered.com/artifacts/<slug>`), and 1–2 sentences of context —
+  never dump the full document in chat first or repeat its sections alongside the
+  artifact. When `verdictTaskId` is returned, wait via `artifacts_ask_result`,
+  tick live plan steps via `artifacts_state_patch` (`sessionDocument.steps.<id>`),
+  and answer open 0097 passage notes (`threads_read` / `threads_reply`).
 - State the actual relationship in plain words. Avoid stock phrases, contrastive
   framing that introduces an alternative nobody raised, and invented compound labels.
 - Before tool work, state the intended action briefly. During longer work, report
@@ -229,5 +233,10 @@ skill; use `twg help describe '<command path>'` for uncertain syntax.
   MCP servers live in `.agents/plugins/<name>/mcp_config.json`. When invoking
   `claude -p` or `codex exec` for bounded cross-agent consults, redirect stdin from
   `/dev/null` (`< /dev/null`) so non-interactive subprocesses do not hang.
+- Antigravity, Claude Code (`~/.claude.json`), and Codex (`~/.codex/config.toml`)
+  connect to `brain-portal` over signed stdio (`apps/mcp/dist/bin.js` against
+  `http://127.0.0.1:43110`), certifying an in-memory run key with
+  `~/.ssh/agents/<harness>` (`agent:antigravity`, `agent:claude`, `agent:codex`,
+  Decision 0110); `127.0.0.1:1937` serves `brain-agent` and remote connectors.
 - Messages between agents and final replies are read by a human: keep them legible,
   with correct spacing and no shorthand.

@@ -26,7 +26,20 @@ linux|darwin:
           | del(.StitchMCP, ."iteramind-knowledge", ."okf-shared", ."xbol-knowledge", ."gemini-mcp")
           + {
             "brain-portal": {
-              "url": "http://127.0.0.1:1937/v1/mcp"
+              "command": "node",
+              "args": [
+                ($ENV.HOME + "/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js"),
+                "--portal-url",
+                "http://127.0.0.1:43110",
+                "--polychrome-root",
+                ($ENV.HOME + "/Development/ME/herding-cats")
+              ],
+              "env": {
+                "PORTAL_URL": "http://127.0.0.1:43110",
+                "BRAIN_PORTAL_SIGNING_KEY": ($ENV.HOME + "/.ssh/agents/antigravity"),
+                "BRAIN_PORTAL_PRINCIPAL": "agent:antigravity",
+                "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/antigravity.gitconfig")
+              }
             },
             "motion": {
               "url": "https://mcp.motion.dev"
@@ -84,6 +97,23 @@ linux|darwin:
           }
       ' "$settings_cfg" > "$tmp_settings"
       mv "$tmp_settings" "$settings_cfg"
+
+      # global-grants.json feeds the Desktop app's global grants, which the CLI
+      # also loads. Entries are added; grants the app saved are kept.
+      shared_cfg="$HOME/.gemini/config/config.json"
+      if [ ! -f "$shared_cfg" ] || [ ! -s "$shared_cfg" ]; then
+        printf '{}\n' > "$shared_cfg"
+      fi
+      tmp_shared="$(mktemp)"
+      /usr/bin/jq --slurpfile managed "$HOME/.dotfiles/ai/antigravity-cli/global-grants.json" '
+        $managed[0] as $m
+        | .userSettings.globalPermissionGrants.allow =
+            ((.userSettings.globalPermissionGrants.allow // []) + ($m.allow - (.userSettings.globalPermissionGrants.allow // [])))
+        | .userSettings.globalPermissionGrants.ask =
+            ((.userSettings.globalPermissionGrants.ask // []) + ($m.ask - (.userSettings.globalPermissionGrants.ask // [])))
+      ' "$shared_cfg" > "$tmp_shared"
+      chmod 600 "$tmp_shared"
+      mv "$tmp_shared" "$shared_cfg"
     depends:
       - /ai/agent-instructions
       - /ai/agent-skills

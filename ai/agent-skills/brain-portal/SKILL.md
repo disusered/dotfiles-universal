@@ -17,25 +17,72 @@ is not a chatbot, an agent runtime, or a general-purpose database interface.
 3. Run `pnpm portalctl help` to verify the current command surface. Do not infer
    commands from this skill when the checked-out application differs.
 
+## Signed Stdio MCP and Provenance (Decision 0110)
+
+- Local coding harnesses (`Antigravity`, `Claude Code`, `Codex`) connect to
+  `brain-portal` over **signed stdio** (`node .../apps/mcp/dist/bin.js --portal-url http://127.0.0.1:43110 --polychrome-root ~/Development/ME/herding-cats`).
+  Each session certifies an ephemeral in-memory Ed25519 run key using its
+  enrolled harness key (`~/.ssh/agents/{antigravity,claude,codex}` ->
+  `agent:antigravity`, `agent:claude`, `agent:codex`), registers the run via
+  `POST /api/v1/agent-runs`, and signs every Portal request with RFC 9421 HTTP
+  Message Signatures.
+- `brain-portal-mcp.service` (`127.0.0.1:1937`, `process:portal-mcp`) serves
+  `brain-agent` over loopback and hosted connectors over Cloudflare Access
+  (`brain-mcp.disusered.com`). Rebuild `apps/mcp` (`pnpm --filter @brain-portal/mcp build`)
+  whenever MCP tool contracts or `signer.ts` change in development before a full
+  `scripts/deploy.sh` release.
+
+## Publish a Session Document Artifact (Decision 0117)
+
+Proactively publish structured session deliverables (`plan`, `grilling`,
+`handoff`, `delivery`, `explainer`, `findings`) via the `brain-portal` MCP tool
+`artifacts_publish` (or `pnpm portalctl artifact publish`) without waiting to be
+asked:
+
+- Match `purpose` to `data.sessionDocument.kind`: `plan` -> `plan`,
+  `interview` -> `grilling`, `handoff` -> `handoff`, `delivery` -> `delivery`,
+  `explain` -> `explainer`, `research` -> `findings`.
+- **No duplication in chat:** Reply in chat with **only** the returned
+  `terminalLine`, the Portal link (`https://brain.disusered.com/artifacts/<slug>`),
+  and 1–2 sentences. Never dump the full plan, interview, handoff, delivery,
+  explainer, or research findings in chat text.
+- When `artifacts_publish` returns `verdictTaskId`, wait for Carlos's verdict
+  with `artifacts_ask_result` (`taskId: verdictTaskId`) and reply to any open
+  0097 passage notes (`threads_read` / `threads_reply`). Update plan step
+  progress live via `artifacts_state_patch` on `path: "sessionDocument.steps.<id>"`
+  (`"upcoming" | "current" | "done" | "blocked"`).
+
 ## Publish an Artifact
 
-1. Express the result as `portal.artifact.v1` JSON in a file or on stdin.
-2. Keep the document declarative. Supported content is Markdown without raw
-   HTML, metric grids, tables, and chart data; never embed JSX, JavaScript, SQL,
-   or arbitrary HTML.
-3. Include at least one meaningful source before setting `state` to
+1. Use the Portal vocabulary consistently in prose: **artifact** (an interleaved
+   or session document rendered by Portal), **reactive artifact** (an interactive
+   or code-backed artifact rendered natively by default, with `?mode=frame` as
+   an opt-in fallback), **collection** (a curated reference list managed with
+   `notebook_catalog_*` and attached with `scene_context_*`), and **notebook**
+   (reserved for IPython/Colab `.ipynb` files).
+2. Express custom or reactive documents as `portal.artifact.v1` JSON (or manage
+   cell-based `portal.notebook.v1` reactive artifacts through `notebooks_*`).
+3. Keep `portal.artifact.v1` blocks declarative and typed. Supported block types
+   are `markdown` (no raw HTML), `ui` (catalog components wired via `$state`,
+   `$data`, and `$computed`), `code` (reactive JavaScript/Markdown cells),
+   `metric-grid`, `table`, and `chart`, paired with optional top-level `data` and
+   `initialState`. Never embed JSX, external `<script>` tags, SQL, or arbitrary
+   HTML.
+4. Before authoring `ui` blocks, call `artifacts_catalog_guide` to inspect
+   component props, actions, and binding syntax.
+5. Include at least one meaningful source before setting `state` to
    `published`. A draft may be unsourced.
-4. Validate before publication:
+6. Publish and check over MCP (recommended when connected) or via CLI:
 
-   ```sh
-   pnpm portalctl artifact validate --file /path/to/artifact.json
-   ```
+   - **Over MCP:** Call `artifacts_publish` for session documents or custom /
+     reactive `portal.artifact.v1` artifacts, then run `notebooks_evaluate` on
+     reactive artifacts to verify native rendering through the UI SDK bridge.
+   - **Via CLI (validated beforehand):**
 
-5. Publish only when the user asked to publish or update the portal:
-
-   ```sh
-   pnpm portalctl artifact publish --file /path/to/artifact.json --actor codex
-   ```
+     ```sh
+     pnpm portalctl artifact validate --file /path/to/artifact.json
+     pnpm portalctl artifact publish --file /path/to/artifact.json --actor agent:codex
+     ```
 
 Publication creates an immutable revision and advances the explicit current
 pointer. Use `artifact list` to inspect revisions and `artifact activate SLUG
@@ -70,33 +117,43 @@ When asked to deploy Brain Portal, its MCP tools, or `brain-agent`:
    `utilities/brain-agent` in Herding Cats). `scripts/deploy.sh` exports only
    committed `main`.
 2. Run `./scripts/deploy.sh` from `projects/brain-portal` (outside the sandbox
-   so it can reach `~/.config/brain-portal/env` and the systemd user bus). It
-   exports the release, runs migrations and build, and always restarts
-   `brain-portal.service` (`127.0.0.1:43110`) and
-   `brain-portal-worker.service`. It copies the release's MCP build into the
-   repository checkout. It restarts `brain-portal-mcp.service`
-   (`127.0.0.1:1937`) only when that build or the lockfile changed, and
-   `brain-agent.service` (Pi Durable on `127.0.0.1:43140`) only when
-   `utilities/brain-agent` changed or has uncommitted changes. Either one also
-   restarts when it isn't running or nothing was recorded. It prints a line for
-   each service it keeps running. Records live in
-   `~/.local/state/brain-portal/deploy/`; delete one to force that restart.
+   so it can reach `~/.config/brain-portal/env` and the systemd user bus). Pass
+   `--restart-agent`, `--restart-mcp`, or `--restart-all` when forcing companion
+   restarts explicitly. It exports the release, runs migrations and build,
+   restarts `brain-portal.service` (`127.0.0.1:43110`) and
+   `brain-portal-worker.service`, waits for `:43110/api/health`, atomically
+   swaps the release's MCP build into the repository checkout, restarts
+   `brain-portal-mcp.service` (`127.0.0.1:1937`) when its output changed (waiting
+   for `:1937/healthz` before proceeding), and restarts `brain-agent.service`
+   (`127.0.0.1:43140`) when `utilities/brain-agent` changed or has uncommitted
+   edits (waiting for `:43140/v1/health`). Records live in
+   `~/.local/state/brain-portal/deploy/`.
 3. If only `utilities/brain-agent` or `apps/mcp` changed without a full web
    release, build `apps/mcp` (`pnpm --filter @brain-portal/mcp build`) and
-   restart both companion services together:
-
-   ```sh
-   systemctl --user restart brain-portal-mcp.service brain-agent.service
-   ```
-
-4. Deployment is complete when all four units report `active` and both health
-   probes respond:
+   restart the affected companion service(s) in order (`brain-portal-mcp.service`
+   before `brain-agent.service`).
+4. Deployment is complete when all four units report `active` and all three
+   health probes respond:
 
    ```sh
    systemctl --user is-active brain-portal.service brain-portal-worker.service brain-portal-mcp.service brain-agent.service
    curl -fsS http://127.0.0.1:43110/api/health
+   curl -fsS http://127.0.0.1:1937/healthz
    curl -fsS http://127.0.0.1:43140/v1/health
    ```
+
+## Langfuse Tracing and Correlation (Decisions 0103, 0105)
+
+- Self-hosted Langfuse runs at `https://langfuse.disusered.com` (`127.0.0.1:43150`,
+  `tools/langfuse`). Service keys are provisioned via
+  `utilities/langfuse/provision-credentials.mjs` into `systemd-creds` drop-ins
+  (`70-langfuse.conf`) across Portal, worker, MCP, and `brain-agent`.
+- Portal API routes, `portal-mcp`, `brain-agent` pet threads, and delegated
+  `/v1/runs` propagate W3C `traceparent` headers and tag traces by surface and
+  workload (`surface:*`, `cat:<id>`, `workload:<chat|delegated|subagent|dream>`),
+  linking chat replies (`portalResponseUrl`), run IDs, and Session Document
+  `slug`s. When querying via `npx langfuse-cli`, always pass
+  `--host https://langfuse.disusered.com`.
 
 ## Verify
 

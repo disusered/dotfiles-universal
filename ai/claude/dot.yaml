@@ -10,6 +10,36 @@ global:
     skills: ~/.claude/skills/
     output-styles: ~/.claude/output-styles/
 linux|darwin:
+  installs:
+    cmd: |
+      set -eu
+      claude_cfg="$HOME/.claude.json"
+      if [ ! -f "$claude_cfg" ] || [ ! -s "$claude_cfg" ]; then
+        printf '{}\n' > "$claude_cfg"
+      fi
+      tmp_claude="$(mktemp)"
+      /usr/bin/jq '
+        .mcpServers = ((.mcpServers // {}) + {
+          "brain-portal": {
+            "type": "stdio",
+            "command": "node",
+            "args": [
+              ($ENV.HOME + "/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js"),
+              "--portal-url",
+              "http://127.0.0.1:43110",
+              "--polychrome-root",
+              ($ENV.HOME + "/Development/ME/herding-cats")
+            ],
+            "env": {
+              "PORTAL_URL": "http://127.0.0.1:43110",
+              "BRAIN_PORTAL_SIGNING_KEY": ($ENV.HOME + "/.ssh/agents/claude"),
+              "BRAIN_PORTAL_PRINCIPAL": "agent:claude",
+              "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/claude.gitconfig")
+            }
+          }
+        })
+      ' "$claude_cfg" > "$tmp_claude"
+      mv "$tmp_claude" "$claude_cfg"
   links:
     settings.json: ~/.claude/settings.json
     file-suggestion.sh: ~/.claude/file-suggestion.sh

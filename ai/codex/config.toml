@@ -3,9 +3,9 @@ approval_policy = "on-request"
 approvals_reviewer = "auto_review"
 sandbox_mode = "workspace-write"
 commit_attribution = ""
-model = "gpt-6-luna"
+model = "gpt-6.1-sol"
 model_verbosity = "low"
-model_reasoning_effort = "medium"
+model_reasoning_effort = "high"
 plan_mode_reasoning_effort = "high"
 service_tier = "default"
 
@@ -240,6 +240,23 @@ trusted_hash = "sha256:c730def8275e2e74d51898cb02c62be67f1905fa5cb8813883b41a391
 
 [hooks.state."skyrim-courier@personal:hooks/hooks.json:stop:0:0"]
 trusted_hash = "sha256:37246c58dda596dfef66427d1813722e04f53d3493c705b1a045c5c60db238e1"
+
+[mcp_servers.brain-portal]
+command = "node"
+args = [
+  "/home/carlos/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js",
+  "--portal-url",
+  "http://127.0.0.1:43110",
+  "--polychrome-root",
+  "/home/carlos/Development/ME/herding-cats",
+]
+startup_timeout_sec = 30.0
+
+[mcp_servers.brain-portal.env]
+PORTAL_URL = "http://127.0.0.1:43110"
+BRAIN_PORTAL_SIGNING_KEY = "/home/carlos/.ssh/agents/codex"
+BRAIN_PORTAL_PRINCIPAL = "agent:codex"
+GIT_CONFIG_GLOBAL = "/home/carlos/.dotfiles/tools/git/agents/codex.gitconfig"
 
 [mcp_servers.motion]
 url = "https://mcp.motion.dev"

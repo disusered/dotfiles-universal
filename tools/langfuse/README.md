@@ -45,11 +45,19 @@ not work; the tracing clients here send no media.
 ## Connect the tracing clients
 
 The Brain agent and Portal read the project keys through
-`utilities/langfuse/provision-credentials.mjs` in Herding Cats. Copy
-`LANGFUSE_INIT_PROJECT_PUBLIC_KEY` and `LANGFUSE_INIT_PROJECT_SECRET_KEY` from
-`init.env` into the 1Password item `Personal/Langfuse Self-Hosted`, then follow
-`utilities/langfuse/README.md` there. Sign in to the UI with the email and
-password in `init.env`.
+`utilities/langfuse/provision-credentials.mjs` in Herding Cats, which encrypts
+them with `systemd-creds --user` and writes `70-langfuse.conf` drop-ins for
+`brain-portal.service`, `brain-portal-worker.service`, `brain-portal-mcp.service`,
+and `brain-agent.service`. Copy `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` and
+`LANGFUSE_INIT_PROJECT_SECRET_KEY` from `init.env` into the 1Password item
+`Personal/Langfuse Self-Hosted`, then follow `utilities/langfuse/README.md`
+there. Sign in to the UI with the email and password in `init.env`.
+
+Traces propagate W3C `traceparent` across Portal routes, signed `portal-mcp`
+calls, `brain-agent` pet threads, delegated `/v1/runs` workers, and Decision
+0117 Session Document publishes (`surface:*`, `cat:<id>`,
+`workload:<chat|delegated|subagent|dream>`). Pass `--host https://langfuse.disusered.com`
+whenever querying observations with `npx langfuse-cli`.
 
 ## Operations
 
@@ -60,8 +68,10 @@ systemctl --user start langfuse-backup.service
 du -sh /data/langfuse/*
 ```
 
-Starting `langfuse.service` starts the four stores and the worker. Stopping it
-stops only the web container; `cfg dev off` stops all six.
+Starting `langfuse.service` starts the four stores and, once web reports
+healthy after its migrations, the worker. Stopping it stops only the web
+container; `cfg dev off` stops all six. The weekly Podman prune removes only
+dangling images, so the pinned images survive a pause.
 
 The daily 04:40 backup dumps PostgreSQL (users, project, keys, dashboards)
 without stopping anything and keeps the newest 14 dumps. Traces in ClickHouse
