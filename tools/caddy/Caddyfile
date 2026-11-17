@@ -1,5 +1,5 @@
 {
-	admin off
+	admin unix//run/caddy/admin.socket
 }
 
 (disusered_tls) {
@@ -21,7 +21,15 @@ romm.disusered.com {
 brain.disusered.com {
 	bind {$CADDY_TAILSCALE_IP}
 	import disusered_tls
-	reverse_proxy 127.0.0.1:43110
+	reverse_proxy 127.0.0.1:43110 {
+		health_uri /api/health
+		health_interval 15s
+		health_timeout 2s
+		health_status 200
+		health_headers {
+			Host 127.0.0.1:43110
+		}
+	}
 }
 
 harness.disusered.com {
@@ -82,7 +90,15 @@ http://:43111 {
 		@write not method GET HEAD
 		header @write Allow "GET, HEAD"
 		respond @write 405
-		reverse_proxy 127.0.0.1:43110
+		reverse_proxy 127.0.0.1:43110 {
+			health_uri /api/health
+			health_interval 15s
+			health_timeout 2s
+			health_status 200
+			health_headers {
+				Host 127.0.0.1:43110
+			}
+		}
 	}
 	handle {
 		respond 404
@@ -101,6 +117,62 @@ http://:43112 {
 	handle @ambient {
 		reverse_proxy 127.0.0.1:43110 {
 			header_up Host 127.0.0.1:43110
+			health_uri /api/health
+			health_interval 15s
+			health_timeout 2s
+			health_status 200
+			health_headers {
+				Host 127.0.0.1:43110
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+# Workers VPC reaches this loopback-only health endpoint through the
+# work-device-mcp tunnel for Gatus (portal_health).
+http://:43113 {
+	bind 127.0.0.1
+	@health {
+		method GET HEAD
+		path /api/health
+	}
+	handle @health {
+		reverse_proxy 127.0.0.1:43110 {
+			header_up Host 127.0.0.1:43110
+			health_uri /api/health
+			health_interval 15s
+			health_timeout 2s
+			health_status 200
+			health_headers {
+				Host 127.0.0.1:43110
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
+}
+
+# Narrow loopback-only VPC read listener for portal-edge Tier-1 snapshot refresh.
+http://:43114 {
+	bind 127.0.0.1
+	@tier1_snapshot {
+		method GET HEAD
+		path_regexp tier1_snapshot ^/api/v1/(today|study|scores(/[^/]+)?|artifacts(/[^/]+(/(state|ops))?)?)$
+	}
+	handle @tier1_snapshot {
+		reverse_proxy 127.0.0.1:43110 {
+			header_up Host 127.0.0.1:43110
+			health_uri /api/health
+			health_interval 15s
+			health_timeout 2s
+			health_status 200
+			health_headers {
+				Host 127.0.0.1:43110
+			}
 		}
 	}
 	handle {
