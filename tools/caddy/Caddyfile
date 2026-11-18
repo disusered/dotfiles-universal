@@ -163,30 +163,3 @@ http://:43113 {
 		respond 404
 	}
 }
-
-# Narrow loopback-only VPC read listener for portal-edge Tier-1 snapshot refresh.
-http://:43114 {
-	bind 127.0.0.1
-	@tier1_snapshot {
-		method GET HEAD
-		not path /api/v1/artifacts/media /api/v1/artifacts/media/* /api/v1/artifacts/sessions
-		path_regexp tier1_snapshot ^/api/v1/(today|study|scores(/\d{4}-\d{2}-\d{2})?|artifacts(/sessions/[^/]+|/[^/]+(/(state|ops))?)?)$
-	}
-	handle @tier1_snapshot {
-		reverse_proxy 127.0.0.1:43110 {
-			header_up Host 127.0.0.1:43110
-			health_uri /api/health
-			health_interval 30s
-			health_timeout 5s
-			health_fails 3
-			health_passes 1
-			health_status 200
-			health_headers {
-				Host 127.0.0.1:43110
-			}
-		}
-	}
-	handle {
-		respond 404
-	}
-}
