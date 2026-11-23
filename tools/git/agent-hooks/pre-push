@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node "$HOME/.dotfiles/ai/guardrails/cats-guardrail.mjs" --git-hook pre-push --remote-name "${1:-}" --remote-url "${2:-}"

@@ -402,11 +402,52 @@ prefix_rule(pattern=["python", "-m", "unittest"], decision="allow")
 prefix_rule(pattern=["git", "spr", "status"], decision="allow")
 prefix_rule(pattern=["weidu"], decision="allow")
 prefix_rule(pattern=["rm", "uv.lock"], decision="allow")
-# E2E tests use the project's documented environment loader.
-# Load required variables and run the test in the same process invocation; exports
-# do not persist across tool calls. Check presence without printing secret values.
-# Services may use ephemeral ports when parallelized.
-prefix_rule(pattern=["npx", "playwright", "test"], decision="allow")
+prefix_rule(
+    pattern = ["npx", ["playwright", "vitest", "jest"]],
+    decision = "forbidden",
+    justification = "Playwright, Vitest, and Jest suites are banned; verify with seeded DST and live browser/cell checks.",
+    match = [
+        "npx playwright test",
+        "npx vitest run",
+        "npx jest",
+    ],
+)
+prefix_rule(
+    pattern = [["vitest", "playwright", "jest"]],
+    decision = "forbidden",
+    justification = "Playwright, Vitest, and Jest suites are banned; verify with seeded DST and live browser/cell checks.",
+    match = [
+        "vitest run",
+        "playwright test",
+        "jest",
+    ],
+)
+prefix_rule(
+    pattern = ["wrangler", ["deploy", "versions"]],
+    decision = "forbidden",
+    justification = "Raw workstation wrangler deploys are forbidden; land via refs/heads/land/<branch> for Cloud Merge Train Blue/Green rollout.",
+    match = [
+        "wrangler deploy",
+        "wrangler versions deploy",
+    ],
+)
+prefix_rule(
+    pattern = ["npx", "wrangler", ["deploy", "versions"]],
+    decision = "forbidden",
+    justification = "Raw workstation wrangler deploys are forbidden; land via refs/heads/land/<branch> for Cloud Merge Train Blue/Green rollout.",
+    match = [
+        "npx wrangler deploy",
+    ],
+)
+prefix_rule(
+    pattern = ["git", "push", "origin", ["main", "HEAD:main", "HEAD:refs/heads/main"]],
+    decision = "forbidden",
+    justification = "Direct push to main is forbidden; push to refs/heads/land/<branch>.",
+    match = [
+        "git push origin main",
+        "git push origin HEAD:refs/heads/main",
+    ],
+)
 prefix_rule(pattern=["set", "-a"], decision="allow")
 prefix_rule(pattern=[".", "./.env"], decision="allow")
 prefix_rule(pattern=["set", "+a"], decision="allow")
@@ -465,7 +506,17 @@ prefix_rule(pattern=["/tmp/xbol-inspect-box-office.zsh"], decision="allow")
 prefix_rule(pattern=["gh", "search", "code"], decision="allow")
 prefix_rule(pattern=["pnpm", "lint"], decision="allow")
 prefix_rule(pattern=["pnpm", "portalctl"], decision="allow")
-prefix_rule(pattern=["pnpm", "test"], decision="allow")
+prefix_rule(
+    pattern = ["pnpm", ["test", "test:integration", "test:e2e", "e2e", "db:e2e:ensure"]],
+    decision = "forbidden",
+    justification = "Unit and E2E suites are banned; use seeded DST and live runtime checks.",
+    match = [
+        "pnpm test",
+        "pnpm test:integration",
+        "pnpm e2e",
+        "pnpm db:e2e:ensure",
+    ],
+)
 prefix_rule(pattern=["gh", "run", "list"], decision="allow")
 prefix_rule(pattern=["cloud-sql-proxy"], decision="allow")
 prefix_rule(pattern=["source", "/home/carlos/.config/brain-portal/env"], decision="allow")
@@ -479,7 +530,6 @@ prefix_rule(pattern=["/usr/bin/bun", "run", "ynab:discover"], decision="allow")
 prefix_rule(pattern=["pnpm", "view", "typescript", "version"], decision="allow")
 prefix_rule(pattern=["tflint"], decision="allow")
 prefix_rule(pattern=["cfg", "update"], decision="allow")
-prefix_rule(pattern=["pnpm", "db:e2e:ensure"], decision="allow")
 prefix_rule(pattern=["claude", "plugin", "install"], decision="allow")
 prefix_rule(pattern=["bun", "run", "local:up"], decision="allow")
 prefix_rule(pattern=["./tests/db/talonarios/run.sh"], decision="allow")
@@ -487,7 +537,6 @@ prefix_rule(pattern=["bun", "run", "local:stop"], decision="allow")
 prefix_rule(pattern=["polychromectl", "log", "polychrome", "--message", "Record cfg workspace session design"], decision="allow")
 prefix_rule(pattern=["polychromectl", "refresh", "polychrome"], decision="allow")
 prefix_rule(pattern=["source", ".env.example"], decision="allow")
-prefix_rule(pattern=["pnpm", "test:integration"], decision="allow")
 prefix_rule(pattern=["nvim-notebook", "--headless"], decision="allow")
 prefix_rule(pattern=["pnpm", "build"], decision="allow")
 prefix_rule(pattern=["pnpm", "install"], decision="allow")
@@ -520,7 +569,49 @@ prefix_rule(pattern=["blender", "--background"], decision="allow")
 prefix_rule(pattern=["npm", "ci"], decision="allow")
 prefix_rule(pattern=[".", "./.env.example"], decision="allow")
 prefix_rule(pattern=["pnpm", "exec", "tsx", "apps/portalctl/src/index.ts", "health"], decision="allow")
-prefix_rule(pattern=["pnpm", "--filter", "@herding-cats/ui", "test"], decision="allow")
+prefix_rule(
+    pattern = ["pnpm", "--filter", ["@herding-cats/ui", "@herding-cats/tokens", "monad"], ["test", "e2e"]],
+    decision = "forbidden",
+    justification = "Unit and E2E suites are banned in herding-cats; run seeded DST.",
+    match = [
+        "pnpm --filter @herding-cats/ui test",
+        "pnpm --filter monad test",
+    ],
+)
+prefix_rule(
+    pattern = ["pnpm", ["--dir", "-C"], ["projects/monad", "projects/brain-portal"], ["test", "test:integration", "e2e", "db:e2e:ensure"]],
+    decision = "forbidden",
+    justification = "Unit and E2E suites are banned in herding-cats; run seeded DST and live runtime checks.",
+    match = [
+        "pnpm --dir projects/brain-portal test:integration",
+        "pnpm --dir projects/monad test",
+    ],
+)
+prefix_rule(
+    pattern = ["pnpm", "--dir", "projects/monad", "run", ["sim", "typecheck", "build", "verify:hygiene", "verify:esm", "autopsy:guardrails", "autopsy:48h"]],
+    decision = "allow",
+    justification = "Deterministic simulation, hygiene, typecheck, and build verification for Monad.",
+    match = [
+        "pnpm --dir projects/monad run sim",
+        "pnpm --dir projects/monad run verify:hygiene -- --self-test",
+    ],
+)
+prefix_rule(
+    pattern = ["pnpm", "--filter", "monad", "run", ["sim", "typecheck", "build", "verify:hygiene", "verify:esm"]],
+    decision = "allow",
+    justification = "Deterministic simulation, hygiene, typecheck, and build verification for Monad.",
+    match = [
+        "pnpm --filter monad run sim",
+    ],
+)
+prefix_rule(
+    pattern = ["node", "utilities/guardrails/guardrail-sim.mjs"],
+    decision = "allow",
+    justification = "Deterministic simulation suite for agent guardrails.",
+    match = [
+        "node utilities/guardrails/guardrail-sim.mjs",
+    ],
+)
 prefix_rule(pattern=["docker", "compose", "up", "--help"], decision="allow")
 prefix_rule(pattern=["git", "rev-parse", "--show-toplevel"], decision="allow")
 prefix_rule(pattern=["set", "-e"], decision="allow")

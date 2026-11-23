@@ -1,7 +1,7 @@
-# Global config for Antigravity sessions, selected with GIT_CONFIG_GLOBAL.
-# Signs with an on-disk key so commits need no 1Password approval.
 [include]
   path = ~/.gitconfig
+[core]
+  hooksPath = /home/carlos/.dotfiles/tools/git/agent-hooks
 [user]
   signingkey = ~/.ssh/agents/antigravity
 [gpg "ssh"]
