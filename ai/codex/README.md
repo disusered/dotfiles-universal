@@ -24,5 +24,4 @@ The catalog comes from [DeepSeek's documented Codex integration](https://api-doc
 retrieved September 10, 2026, with only Flash retained and its model identity
 corrected. The profile uses `env_key` instead of storing the key inline.
 
-Rotz links these files through `/ai/codex`. The launcher test is
-`zsh ai/codex/tests/deepseek-launcher.test.zsh`.
+Rotz links these files through `/ai/codex`.

@@ -70,24 +70,19 @@ Each matches both the root and its descendants:
 If one project root nests inside another, put the more specific branch first —
 `case` takes the first match.
 
-**5. Add assertions to `ai/openviking/tests/openviking_codex_profile.test.zsh`.**
-Cover root / child / non-project paths for both harnesses, plus an identity
-assertion that the Claude account export agrees with the config selection.
-That last one is what catches the hooks-vs-MCP divergence.
-
-**6. Update the docs.** `ai/openviking/README.md` (profile list). If the
+**5. Update the docs.** `ai/openviking/README.md` (profile list). If the
 project is an OKF bundle, name the account and its config file in that
 workspace's knowledge skill (for example `xbol-knowledge-ops`), which agents
 consult before using recall.
 
 ## Verification
 
-Run these in order. Steps 1–2 are cheap and catch most mistakes.
+Run these in order:
 
 ```sh
-zsh ~/.dotfiles/ai/openviking/tests/openviking_codex_profile.test.zsh   # expect: ok
-~/.rotz/bin/rotz install /ai/openviking                                  # create the symlink
-exec zsh                                                                 # reload the wrappers
+~/.rotz/bin/rotz install /ai/openviking
+exec zsh
+zsh -c 'source ~/.dotfiles/ai/openviking/openviking-codex.zsh && source ~/.dotfiles/ai/openviking/openviking-claude.zsh && _openviking_codex_cli_config <project-root> && _openviking_claude_identity "$(_openviking_claude_cli_config <project-root>)"'
 ```
 
 When live model verification is explicitly authorized, use the account
