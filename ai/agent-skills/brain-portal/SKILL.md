@@ -46,6 +46,13 @@ asked:
   `terminalLine`, the Portal link (`https://brain.disusered.com/artifacts/<slug>`),
   and 1–2 sentences. Never dump the full plan, interview, handoff, delivery,
   explainer, or research findings in chat text.
+- **Hard evidence required on `delivery` and `findings`:** Listing file names,
+  commit SHAs, unit-test counts, or narrating "I did X" is testimony, never
+  evidence. Never publish a `delivery` or `findings` artifact without
+  reproducible execution proof from the real target environment: exact commands
+  run with raw observed outputs and measurements (status codes, timings, byte
+  sizes, simulator seeds and canary kills), plus real browser captures/DOM
+  snapshots and live URLs under real CSP/headers for UI work.
 - When `artifacts_publish` returns `verdictTaskId`, wait for Carlos's verdict
   with `artifacts_ask_result` (`taskId: verdictTaskId`) and reply to any open
   0097 passage notes (`threads_read` / `threads_reply`). Update plan step

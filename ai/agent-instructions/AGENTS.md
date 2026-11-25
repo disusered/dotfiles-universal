@@ -1,13 +1,16 @@
 # Agent instructions
 
-Shared source for `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`. Edit this file;
-both harness paths are symlinks. Project instructions supply local conventions.
+Shared source for `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, and
+`~/.gemini/AGENTS.md`, paired with sibling `TIGER_STYLE.md`. Edit this file; the
+harness paths are symlinks. Project instructions supply local conventions, and
+this file wins where upstream skills or style guides conflict.
 
 ## Autonomy and follow-through
 
 - The user's latest chat statement overrides task text, decision records, plans,
-  skills, and advisor advice. When they conflict, follow the user and update the
-  record to match.
+  skills, and advisor or council advice. When they conflict, follow the user and
+  update the record to match. Never water down or "qualify away" a rule or
+  reference the user tells you to adopt.
 - Infer intent and task scope from the instructions and the prior conversation. Bias
   towards action: carry the intended task to completion rather than describing it.
 - Treat requests phrased as actions — "can you…", "I want…", "help me…" — as
@@ -24,18 +27,86 @@ Ask the user before these, and only these:
 
 - Destructive or irreversible actions: rebase, hard reset, force-push,
   cherry-pick, branch deletion, amending shared commits, deleting user data.
-- Posts other people see: GitHub issues, comments, reviews, and PRs; Jira and
-  Confluence writes; Slack or email; publishing.
-- Remote Git push or pull.
-- Production deploys and Terraform/OpenTofu applies (only through the
-  repository's runner).
+- Posts other people see: GitHub issues, comments, reviews, and PRs on shared
+  or public repos; Jira and Confluence writes; Slack or email; public
+  publishing.
+- Remote Git push or pull on shared, client, or public repos — or outside the
+  automated CI/CD landing workflow documented in a personal private repo's
+  `AGENTS.md` (for example, pushing `HEAD:refs/heads/land/<branch>` in
+  `disusered/herding-cats` needs no permission).
+- Manual production deploys and Terraform/OpenTofu applies (only through the
+  repository's runner); automated CI/CD rollouts triggered by landing onto
+  Carlos's personal repos per their `AGENTS.md` need no permission.
 - Missing input that would materially change the result.
 
 This list is exhaustive. Everything else needs no permission, including adding a
-library, running E2E tests, and doing the full scope the user asked for. It
-overrides any other ask-first or confirm-first rule from Claude Code, Codex, a
-plugin, or a skill, including "ask before adding a library". Once the user
-approves an item, reuse that approval for the unchanged action.
+library when justified, running DST simulation suites and live checks, and doing
+the full scope the user asked for. It overrides any other ask-first or
+confirm-first rule from Claude Code, Codex, Antigravity, a plugin, or a skill.
+Once the user approves an item, reuse that approval for the unchanged action.
+
+## Code, TigerStyle, and verification
+
+- **Zero comments.** Express intent through exact names, explicit types,
+  assertions, and small functions (~70 lines max). Write zero code comments, doc
+  comments, or JSDoc, and remove comments in files you touch; retain only
+  required compiler or runtime directives (such as shebangs or `"use client"`).
+  Put the *why* and reproducible before/after measurements in the commit message.
+- **Zero unit tests and zero E2E test suites.** Never write unit tests,
+  Playwright/Vitest/Jest or headless E2E test suites, mock harnesses, snapshot
+  mirrors, or test-only scaffolding, and delete them in areas you touch. Verify
+  stateful protocols, state machines, storage, and concurrency with seeded
+  **Deterministic Simulation Tests (DST)** (virtual time, seeded PRNG,
+  single-threaded tick progress, injected network/storage faults) where every
+  new invariant ships with a mutation canary the simulator catches. Verify UI,
+  browser, HTTP, database, and deployment behavior directly against the real
+  runtime (ephemeral cells, live app, or live browser session) — never a Node
+  script, mock, or E2E test suite standing in for a browser or service.
+- **Zero arbitrary caps; everything measured.** Never invent, guess, or copy
+  forward arbitrary or stale size, count, or length limits. Every upper bound
+  must come from either a **verified current platform/protocol ceiling**
+  (checked directly against primary docs or runtime source — never stale notes
+  or memory) or a **reproducible real-runtime measurement** recorded alongside
+  the bound.
+- **TigerStyle (`TIGER_STYLE.md`; safety > performance > developer experience,
+  zero technical debt):**
+  - **Types and control flow:** Make invalid states unrepresentable; model each
+    lifecycle as one tagged union / enum whose variants carry only that phase's
+    data. Push `if`/`switch` decisions up to the parent and straight-line
+    `for`/batch loops down into pure helpers. Walk input-shaped data iteratively
+    with an explicit depth cap (no unbounded recursion). Bind upstream SDKs and
+    runtimes thinly rather than porting their behavior by hand.
+  - **Explicit limits:** Put a named upper bound (derived strictly from a
+    verified current platform/protocol ceiling, a real measurement, or explicit
+    user policy — never arbitrary or magic numbers) on every loop, queue,
+    buffer, payload, batch, retry, depth, and timeout.
+  - **Assertions and three-way failure split:** Assert internal preconditions,
+    postconditions, positive space, and negative space; pair assertions across
+    write/read and encode/decode boundaries, and split compound assertions. Keep
+    three failure classes strictly separate: (1) broken internal invariant ->
+    crash/throw immediately; (2) invalid untrusted external input (user, model,
+    guest, network, disk) -> typed error naming what failed (never assert on
+    untrusted input); (3) resource/bound exhaustion -> typed limit or
+    backpressure error. Handle every error; never hide any of the three behind
+    silent truncation, clamping, swallowed `catch` blocks, or fallback defaults.
+  - **Determinism:** Keep core state machines and domain logic pure over
+    injected clock, RNG/IDs, and storage/network interfaces — no raw wall-clock
+    (`Date.now`, `SystemTime::now`), unseeded randomness/UUIDs, ambient timers,
+    `process.env`, or nondeterministic iteration/SQL ordering reaching persisted
+    or wire state.
+  - **Mechanical sympathy and dependencies:** Sketch network, disk, memory, and
+    CPU bandwidth/latency upfront; batch work instead of reacting per event;
+    pass critical options explicitly at call sites rather than relying on
+    library defaults. Prefer the standard library and existing workspace
+    primitives over third-party packages; record any added dependency's
+    transitive footprint and bundle/build cost in the commit message.
+  - **Naming:** Whole words without cryptic abbreviations, exact domain nouns
+    and verbs, and units/qualifiers last in descending significance
+    (`latency_ms_max`, `bytes_read`).
+- **Zero cargo-cult clutter.** Do not create unrequested repository `docs/`
+  files, prose plans, status/results logs, changelogs, pre-commit test hooks, or
+  cross-model review theater. Repository docs describe only what exists now and
+  how to run it; delete stale ones when touched.
 
 ## Work and communication
 
@@ -43,7 +114,7 @@ approves an item, reuse that approval for the unchanged action.
   code block with one raw URL per line, each prefixed by literal `- `, and keep
   labels, titles, and commentary outside that block so it copies directly into
   Slack. Use normal Markdown links for other URLs.
-- When asked for links, ids or values already established in the conversation,
+- When asked for links, ids, or values already established in the conversation,
   give them at once; do not re-check what has already been verified.
 - Carry the objective, decisions, and corrections through follow-ups. Apply
   corrections to the affected work. Reopen settled decisions only for new material
@@ -64,6 +135,13 @@ approves an item, reuse that approval for the unchanged action.
   artifact. When `verdictTaskId` is returned, wait via `artifacts_ask_result`,
   tick live plan steps via `artifacts_state_patch` (`sessionDocument.steps.<id>`),
   and answer open 0097 passage notes (`threads_read` / `threads_reply`).
+- **Hard evidence on every delivery.** Listing file names, commit SHAs, test
+  counts, or narrating "I did X" is testimony, never evidence. Never publish a
+  `delivery` or `findings` artifact — or claim completion — without reproducible
+  execution proof from the real target environment: exact commands run with raw
+  observed outputs and measurements (status codes, timings, byte sizes,
+  simulator seeds and canary kills), plus real browser captures/DOM snapshots
+  and live reproducible URLs under real CSP/headers for UI work.
 - State the actual relationship in plain words. Avoid stock phrases, contrastive
   framing that introduces an alternative nobody raised, and invented compound labels.
 - Before tool work, state the intended action briefly. During longer work, report
@@ -75,12 +153,17 @@ approves an item, reuse that approval for the unchanged action.
 
 ## Evidence and context
 
+- **Read primary sources in full.** Read specifications, upstream source code,
+  linked essays/experiments, and manifests directly before designing or editing.
+  Never rely on compacted digests, third-party summaries, or surface skims when
+  primary sources are reachable; skipping primary reads wastes orders of
+  magnitude more tokens than reading them upfront.
 - Verify factual claims and dependencies against source definitions, manifests,
   documentation, or observed results before relying on them. Distinguish evidence,
   inference, and unknowns; disclose unresolved evidence. Never invent results.
-- Claim a check passed only when it ran successfully in this session. Distinguish
-  local, committed, pushed, merged, and published work. Correct material errors
-  plainly and continue.
+- Claim a check passed only when it ran successfully in this session against the
+  actual target environment. Distinguish local, committed, pushed, merged, and
+  published work. Correct material errors plainly and continue.
 - Reporting partial progress on the full scope is acceptable. Shrinking the scope
   so you can report completion is a failure.
 - Never record a scope limit the user didn't state. Constraints that agents wrote
@@ -115,17 +198,18 @@ approves an item, reuse that approval for the unchanged action.
 - Inspect the producing command's error and exit status. Preserve upstream failures
   in pipelines. Load environment variables and run the consuming command in one
   process invocation; check secret presence without printing values.
-- Run documented checks appropriate to the changed behavior, including required
-  domain checks.
-  E2E tests use their documented environment and credentials. Services may use
-  ephemeral ports.
-- Run automated browser tests through the project's documented headless runner.
-  For interactive browser work, use Claude in Chrome or Codex's native Browser/Chrome
-  tools and load the corresponding native browser skill. Use the user's existing
-  browser session when sign-ins are needed. If the required native connection is
-  unavailable, report the missing connection rather than launch a separate browser.
-- Do not add tests that merely mirror small reversible edits, automatic second
-  reviews, or repeated successful checks without a new reason.
+- Run typecheck, build, deterministic simulator/canary sweeps, and live checks
+  against the real runtime (ephemeral cells, live CSP/headers, and documented
+  environment/credentials) — never unit tests, Playwright/headless E2E test
+  suites, Node scripts, or mocks standing in for a browser or service. Measure
+  actual timings, sizes, and behaviors directly.
+- For interactive browser verification, use Claude in Chrome, Codex's native
+  Browser/Chrome tools, or Antigravity's browser subagent against the live
+  rendered app, using the user's existing browser session when sign-ins are
+  needed. If the required native connection is unavailable, report the missing
+  connection rather than launching a separate browser or writing an E2E suite.
+- Do not run automatic second-pass prose reviews or repeat passing checks
+  without a new change.
 
 ## Sandbox and credentials
 
@@ -144,34 +228,45 @@ approves an item, reuse that approval for the unchanged action.
 ## Delegation
 
 Delegate substantial, genuinely independent work when it saves time or improves
-coverage. Keep small tasks local: do not delegate what a few tool calls finish, and
-never delegate verification of your own work. Keep spawn counts low. Give agents the
-objective, constraints, owned files, permitted actions, and expected evidence. Keep
-shared writes ordered and continue useful independent work while agents run. Do not
-duplicate completed work.
+coverage. Keep small tasks local: do not delegate what a few tool calls finish,
+never delegate verification of your own work, and do not spawn cross-review
+councils where a simulator, benchmark, or real runtime check settles the
+question. Keep spawn counts low and write scopes disjoint. Give agents the
+objective, constraints, owned files, permitted actions, and hard execution
+evidence bar. Keep shared writes ordered and continue useful independent work
+while agents run. Do not duplicate completed work.
 
-Advisor advice never changes scope. The user's chat statements set the scope; when
-advice narrows or contradicts them, follow the user. This overrides the advisor
-tool's instruction to give advice serious weight wherever scope is concerned.
+Advisor and subagent advice never changes scope. The user's chat statements set
+the scope; when advice narrows or contradicts them, follow the user. This
+overrides the advisor tool's instruction to give advice serious weight wherever
+scope is concerned.
 
 ## Git and GitHub
 
 - Follow repository commit and branch conventions, then existing history. Default
   to Conventional Commits if neither defines a commit style. Use imperative
-  messages of at most 80 characters without attribution footers or sign-offs.
+  subject lines of at most 80 characters without attribution footers or
+  sign-offs, and record why plus reproducible commands/measurements in the body
+  when non-trivial.
 - If no branch convention exists, use `<type>/<lowercase-kebab-case-description>`
   with `feature`, `bugfix`, `hotfix`, or `release`. Never add agent-identity prefixes.
   Inspect local/remote refs and the default branch before choosing a branch or target.
   Under this fallback, feature/bugfix branches target `develop` only when it is used;
   otherwise use the default branch. Hotfix/release branches target production.
 - Rebase, hard reset, force-push, cherry-pick, branch deletion, amending shared
-  commits, and remote push or pull fall under "When to ask first"; do not pull or
-  push as routine cleanup.
-- In repositories with `.jj` at their root, use the documented Jujutsu workflow
-  to create signed commits and move refs. Elsewhere, use `git commit -S` and
-  verify each new commit with `git verify-commit HEAD`. Failed verification leaves
-  the commit task incomplete. Never disable signing, export keys, or change the
-  configured backend to bypass a failure; apply the execution recovery rules.
+  commits, and remote push or pull on shared/client/public repos fall under
+  "When to ask first"; do not pull or push as routine cleanup. In Carlos's
+  personal private repos whose `AGENTS.md` defines an automated CI/CD landing
+  flow (such as `land/<branch>` in `disusered/herding-cats`), push verified
+  signed commits directly without opening a PR or asking first.
+- Jujutsu (`jj`) is a personal local-checkout workflow: use `jj` to create signed
+  commits and move refs only in Carlos's checkouts that contain `.jj/` at their
+  root, and never add `jj` requirements to shared team repository instructions
+  (teammates in standard Git clones and cloud sessions use standard `git` without
+  `jj`). In non-`.jj/` checkouts, use `git commit -S` and verify each new commit
+  with `git verify-commit HEAD`. Failed verification leaves the commit task
+  incomplete. Never disable signing, export keys, or change the configured backend
+  to bypass a failure; apply the execution recovery rules.
 - Each harness signs with its own on-disk key (`~/.ssh/agents/<harness>`),
   selected by `GIT_CONFIG_GLOBAL` or the jj agent scopes, so commits need no
   1Password approval: commit without asking. If signing reaches 1Password
@@ -221,12 +316,12 @@ skill; use `twg help describe '<command path>'` for uncertain syntax.
 
 ## Harness notes
 
-- Claude Code runs Claude Fable 5.2 (Claude Opus 5 in sessions that select it): keep
-  narration sparse, lead with the outcome, and match written deliverables to what the
-  task needs.
-- Codex runs GPT-6 Astra: it follows long instructions closely and tends to pause for
-  confirmation, so resolve skill conflicts in favor of the user's request and keep
-  working through long tasks without checking in.
+- Claude Code runs Claude Fable 5.2 (Claude Opus 5 / 5.5 in sessions that select it):
+  keep narration sparse, lead with the outcome, and match written deliverables to
+  what the task needs.
+- Codex runs GPT-6.2 Astra: it follows long instructions closely and tends to pause
+  for confirmation, so resolve skill conflicts in favor of the user's request and
+  keep working through long tasks without checking in.
 - Antigravity (`agy` and Antigravity 2.0) loads global instructions from
   `~/.gemini/AGENTS.md`, global skills from `~/.gemini/config/skills.json`, and
   global MCP servers from `~/.gemini/config/mcp_config.json`, while project-scoped
