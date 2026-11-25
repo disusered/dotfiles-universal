@@ -1,6 +1,29 @@
 linux[whoami.distro^="Arch"]:
   installs:
-    cmd: yay -S --noconfirm --needed claude-desktop
+    cmd: |
+      set -eu
+      yay -S --noconfirm --needed claude-desktop
+
+      mkdir -p "$HOME/.config/Claude"
+      claude_desktop_cfg="$HOME/.config/Claude/claude_desktop_config.json"
+      if [ ! -f "$claude_desktop_cfg" ] || [ ! -s "$claude_desktop_cfg" ]; then
+        printf '{}\n' > "$claude_desktop_cfg"
+      fi
+      tmp_cfg="$(mktemp)"
+      /usr/bin/jq '
+        .mcpServers = ((.mcpServers // {}) + {
+          "monad": {
+            "command": "npx",
+            "args": [
+              "-y",
+              "mcp-remote",
+              "https://monad-mcp.disusered.com/mcp"
+            ]
+          }
+        })
+      ' "$claude_desktop_cfg" > "$tmp_cfg"
+      chmod 600 "$tmp_cfg"
+      mv "$tmp_cfg" "$claude_desktop_cfg"
     depends:
       - /tools/yay
       - /arch/kwallet

@@ -550,6 +550,16 @@
         "OUROBOROS_LLM_BACKEND": "opencode"
       },
       "timeout": 300000
+    },
+    "Neon": {
+      "type": "remote",
+      "url": "https://mcp.neon.tech/mcp",
+      "enabled": true
+    },
+    "monad": {
+      "type": "remote",
+      "url": "https://monad-mcp.disusered.com/mcp",
+      "enabled": true
     }
   }
 }

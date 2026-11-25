@@ -20,5 +20,21 @@ linux[whoami.distro^="Arch"]:
 
       # Language
       code --install-extension ms-vscode.makefile-tools
+
+      mkdir -p "$HOME/.config/Code/User"
+      vscode_mcp="$HOME/.config/Code/User/mcp.json"
+      if [ ! -f "$vscode_mcp" ] || [ ! -s "$vscode_mcp" ]; then
+        printf '{}\n' > "$vscode_mcp"
+      fi
+      tmp_mcp="$(mktemp)"
+      /usr/bin/jq '
+        .servers = ((.servers // {}) + {
+          "monad": {
+            "type": "http",
+            "url": "https://monad-mcp.disusered.com/mcp"
+          }
+        })
+      ' "$vscode_mcp" > "$tmp_mcp"
+      mv "$tmp_mcp" "$vscode_mcp"
   links:
     settings.json: ~/.config/Code/User/settings.json

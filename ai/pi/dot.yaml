@@ -16,6 +16,25 @@ linux:
       pi mcp add brain-portal --url http://127.0.0.1:1937/v1/mcp
       pi mcp add xbol-knowledge --url http://127.0.0.1:1934/v1/mcp
       pi mcp add iteramind-knowledge --url https://okf.iteramind.dev/mcp
+      pi_mcp="$HOME/.pi/agent/mcp.json"
+      if [ -f "$pi_mcp" ]; then
+        tmp_pi_mcp="$(mktemp)"
+        /usr/bin/jq '
+          .mcpServers.monad = {
+            "command": "node",
+            "args": [
+              ($ENV.HOME + "/Development/ME/herding-cats/projects/monad/scripts/mcp/monad-mcp.mjs"),
+              "--harness",
+              "pi"
+            ],
+            "env": {
+              "MONAD_MCP_URL": "https://monad.disusered.com/api/v1/mcp",
+              "MONAD_SIGNING_KEY_PATH": ($ENV.HOME + "/.ssh/agents/pi")
+            }
+          }
+        ' "$pi_mcp" > "$tmp_pi_mcp"
+        mv "$tmp_pi_mcp" "$pi_mcp"
+      fi
       pi --version
     depends:
       - /languages/javascript/node/latest

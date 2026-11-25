@@ -1,0 +1,22 @@
+linux[whoami.distro^="Arch"]:
+  installs:
+    cmd: |
+      set -eu
+      yay -S --noconfirm --needed antigravity-ide
+
+      mkdir -p "$HOME/.gemini/antigravity-ide"
+      mcp_cfg="$HOME/.gemini/antigravity-ide/mcp_config.json"
+      if [ ! -f "$mcp_cfg" ] || [ ! -s "$mcp_cfg" ]; then
+        printf '{}\n' > "$mcp_cfg"
+      fi
+      tmp_mcp="$(mktemp)"
+      /usr/bin/jq '
+        .mcpServers = ((.mcpServers // {}) + {
+          "monad": {
+            "serverUrl": "https://monad-mcp.disusered.com/mcp"
+          }
+        })
+      ' "$mcp_cfg" > "$tmp_mcp"
+      mv "$tmp_mcp" "$mcp_cfg"
+    depends:
+      - /tools/yay
