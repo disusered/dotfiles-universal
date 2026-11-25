@@ -1,0 +1,1074 @@
+#!/usr/bin/env python3
+
+import argparse
+from dataclasses import dataclass
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import struct
+import subprocess
+import sys
+import time
+from typing import Any
+
+STUDIO_OUTPUT = "studio-2x"
+STUDIO_TAG = "hypr-studio"
+DEFAULT_MODE = "3840x2160@60"
+DEFAULT_SCALE = 2.0
+DEFAULT_BACKDROP = "mocha"
+STUDIO_POS_X = 10000
+STUDIO_POS_Y = 10000
+MODE_PATTERN = re.compile(r"^(\d+)x(\d+)(?:@(\d+(?:\.\d+)?))?$")
+ADDRESS_PATTERN = re.compile(r"^0x[0-9a-fA-F]+$")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MONITOR_SETTLE_POLL_S = 0.05
+MONITOR_SETTLE_ATTEMPTS = 40
+WINDOW_MOVE_POLL_S = 0.05
+WINDOW_MOVE_ATTEMPTS = 40
+HYPRCTL_TIMEOUT_S = 5.0
+CAPTURE_TIMEOUT_S = 15.0
+ENCODE_TIMEOUT_S = 120.0
+
+FRAME_PRESETS: dict[str, tuple[int, int] | None] = {
+    "full": None,
+    "16:9": (1440, 810),
+    "4:3": (1280, 960),
+    "1:1": (1000, 1000),
+    "portrait": (600, 1000),
+}
+
+BACKDROP_FILTERS: dict[str, str] = {
+    "mocha": (
+        "color=c=#11111b:s={w}x{h}:d=1,"
+        "geq=r='clip(18+16*(X/W)+18*(1-Y/H)+12*exp(-((X/W-0.25)^2+(Y/H-0.2)^2)/0.22),0,255)'"
+        ":g='clip(17+12*(X/W)+14*(1-Y/H)+8*exp(-((X/W-0.25)^2+(Y/H-0.2)^2)/0.22),0,255)'"
+        ":b='clip(30+24*(X/W)+28*(1-Y/H)+24*exp(-((X/W-0.25)^2+(Y/H-0.2)^2)/0.22),0,255)'"
+    ),
+    "slate": (
+        "color=c=#18181b:s={w}x{h}:d=1,"
+        "geq=r='clip(22+14*(X/W)+12*(1-Y/H),0,255)'"
+        ":g='clip(22+14*(X/W)+12*(1-Y/H),0,255)'"
+        ":b='clip(26+16*(X/W)+14*(1-Y/H),0,255)'"
+    ),
+    "solid": "color=c=#11111b:s={w}x{h}:d=1",
+    "light": (
+        "color=c=#eef0f4:s={w}x{h}:d=1,"
+        "geq=r='clip(232+14*(1-Y/H)+6*(X/W),0,255)'"
+        ":g='clip(234+14*(1-Y/H)+4*(X/W),0,255)'"
+        ":b='clip(240+12*(1-Y/H)+6*(X/W),0,255)'"
+    ),
+    "sunset": (
+        "color=c=#1a1528:s={w}x{h}:d=1,"
+        "geq=r='clip(34+46*(1-X/W)+28*(1-Y/H)+18*exp(-((X/W-0.2)^2+(Y/H-0.25)^2)/0.18),0,255)'"
+        ":g='clip(22+18*(X/W)+16*(1-Y/H)+10*exp(-((X/W-0.8)^2+(Y/H-0.3)^2)/0.20),0,255)'"
+        ":b='clip(46+34*(X/W)+26*(Y/H)+24*exp(-((X/W-0.75)^2+(Y/H-0.7)^2)/0.22),0,255)'"
+    ),
+}
+
+
+class StudioError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class MonitorInfo:
+    monitor_id: int
+    name: str
+    width_px: int
+    height_px: int
+    x: int
+    y: int
+    scale: float
+    active_workspace_id: int
+    backend: str
+    focused: bool
+
+    @property
+    def logical_width(self) -> int:
+        return int(round(self.width_px / self.scale))
+
+    @property
+    def logical_height(self) -> int:
+        return int(round(self.height_px / self.scale))
+
+
+@dataclass(frozen=True)
+class WindowInfo:
+    address: str
+    window_class: str
+    title: str
+    pid: int
+    monitor_id: int
+    workspace_id: int
+    x: int
+    y: int
+    width: int
+    height: int
+    floating: bool
+    xwayland: bool
+
+
+def lua_quote(value: str) -> str:
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+    return f'"{escaped}"'
+
+
+def run_checked(
+    argv: list[str],
+    timeout_s: float = HYPRCTL_TIMEOUT_S,
+    input_bytes: bytes | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    try:
+        completed = subprocess.run(
+            argv,
+            input=input_bytes,
+            capture_output=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise StudioError(f"missing binary: {argv[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise StudioError(f"command timed out after {timeout_s}s: {argv[0]}") from exc
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", errors="replace").strip()
+        if not detail:
+            detail = completed.stdout.decode("utf-8", errors="replace").strip()
+        raise StudioError(f"command failed ({argv[0]} rc={completed.returncode}): {detail}")
+    return completed
+
+
+def hyprctl_json(subcommand: str) -> Any:
+    completed = run_checked(["hyprctl", subcommand, "-j"])
+    raw = completed.stdout.decode("utf-8")
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise StudioError(f"invalid JSON from hyprctl {subcommand}: {exc}") from exc
+
+
+def hyprctl_eval(lua_code: str) -> str:
+    completed = run_checked(["hyprctl", "eval", lua_code])
+    output = completed.stdout.decode("utf-8", errors="replace").strip()
+    if output.startswith("error:"):
+        raise StudioError(f"hyprctl eval error: {output}")
+    return output
+
+
+def parse_monitor(raw: dict[str, Any]) -> MonitorInfo:
+    scale = float(raw["scale"])
+    assert scale > 0.0, f"monitor scale must be positive, got {scale}"
+    hardware = raw.get("hardwareDetails") or {}
+    workspace = raw.get("activeWorkspace") or {}
+    return MonitorInfo(
+        monitor_id=int(raw["id"]),
+        name=str(raw["name"]),
+        width_px=int(raw["width"]),
+        height_px=int(raw["height"]),
+        x=int(raw["x"]),
+        y=int(raw["y"]),
+        scale=scale,
+        active_workspace_id=int(workspace.get("id", -1)),
+        backend=str(hardware.get("backend", "")),
+        focused=bool(raw.get("focused", False)),
+    )
+
+
+def parse_window(raw: dict[str, Any]) -> WindowInfo:
+    at = raw.get("at") or [0, 0]
+    size = raw.get("size") or [0, 0]
+    workspace = raw.get("workspace") or {}
+    return WindowInfo(
+        address=str(raw["address"]),
+        window_class=str(raw.get("class", "")),
+        title=str(raw.get("title", "")),
+        pid=int(raw.get("pid", 0)),
+        monitor_id=int(raw.get("monitor", -1)),
+        workspace_id=int(workspace.get("id", -1)),
+        x=int(at[0]),
+        y=int(at[1]),
+        width=int(size[0]),
+        height=int(size[1]),
+        floating=bool(raw.get("floating", False)),
+        xwayland=bool(raw.get("xwayland", False)),
+    )
+
+
+def list_monitors() -> list[MonitorInfo]:
+    return [parse_monitor(item) for item in hyprctl_json("monitors")]
+
+
+def find_studio_monitor() -> MonitorInfo | None:
+    for monitor in list_monitors():
+        if monitor.name == STUDIO_OUTPUT:
+            return monitor
+    return None
+
+
+def find_primary_physical_monitor() -> MonitorInfo:
+    monitors = list_monitors()
+    for monitor in monitors:
+        if monitor.name != STUDIO_OUTPUT and monitor.focused:
+            return monitor
+    for monitor in monitors:
+        if monitor.name != STUDIO_OUTPUT and monitor.backend != "headless":
+            return monitor
+    raise StudioError("no non-headless physical monitor found")
+
+
+def list_windows() -> list[WindowInfo]:
+    return [parse_window(item) for item in hyprctl_json("clients")]
+
+
+def get_active_window() -> WindowInfo | None:
+    raw = hyprctl_json("activewindow")
+    if not raw or not raw.get("address"):
+        return None
+    return parse_window(raw)
+
+
+def find_window(address: str) -> WindowInfo | None:
+    for window in list_windows():
+        if window.address == address:
+            return window
+    return None
+
+
+def validate_address(address: str) -> str:
+    if not ADDRESS_PATTERN.match(address):
+        raise StudioError(f"invalid window address: {address}")
+    return address
+
+
+def validate_mode(mode: str) -> tuple[int, int]:
+    match = MODE_PATTERN.match(mode)
+    if not match:
+        raise StudioError(f"invalid mode {mode!r}; expected WxH or WxH@Hz")
+    width = int(match.group(1))
+    height = int(match.group(2))
+    if width <= 0 or height <= 0:
+        raise StudioError(f"mode dimensions must be positive: {mode}")
+    return width, height
+
+
+def validate_scale(scale: float) -> float:
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise StudioError(f"scale must be a finite positive number, got {scale}")
+    return scale
+
+
+def state_file_path() -> Path:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    base = Path(runtime_dir) if runtime_dir else Path.home() / ".cache"
+    directory = base / "hypr-studio"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory / "windows.json"
+
+
+def backdrop_cache_dir() -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    base = Path(cache_home) if cache_home else Path.home() / ".cache"
+    directory = base / "hypr-studio" / "backdrops"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def read_state() -> dict[str, dict[str, Any]]:
+    path = state_file_path()
+    if not path.exists():
+        return {}
+    raw = path.read_text(encoding="utf-8")
+    if not raw.strip():
+        return {}
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise StudioError(f"corrupt state file {path}: expected JSON object")
+    return parsed
+
+
+def write_state(state: dict[str, dict[str, Any]]) -> None:
+    path = state_file_path()
+    tmp_path = path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+    tmp_path.replace(path)
+
+
+def notify(summary: str, body: str, enabled: bool) -> None:
+    if not enabled:
+        return
+    try:
+        subprocess.run(
+            ["notify-send", summary, body],
+            capture_output=True,
+            timeout=2.0,
+            check=False,
+        )
+    except FileNotFoundError:
+        return
+
+
+def ensure_backdrop_file(spec: str, width_px: int, height_px: int) -> Path:
+    if spec in BACKDROP_FILTERS:
+        path = backdrop_cache_dir() / f"{spec}-{width_px}x{height_px}.png"
+        if not path.exists() or path.stat().st_size == 0:
+            filter_expr = BACKDROP_FILTERS[spec].format(w=width_px, h=height_px)
+            run_checked(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    filter_expr,
+                    "-frames:v",
+                    "1",
+                    "-update",
+                    "1",
+                    str(path),
+                ],
+                timeout_s=CAPTURE_TIMEOUT_S,
+            )
+            read_png_dimensions(path)
+        return path
+    custom = Path(spec).expanduser().resolve()
+    if not custom.is_file():
+        valid = ", ".join(sorted(BACKDROP_FILTERS.keys()))
+        raise StudioError(f"backdrop {spec!r} is neither a preset ({valid}) nor an existing file")
+    return custom
+
+
+def apply_backdrop(studio: MonitorInfo, spec: str) -> str:
+    path = ensure_backdrop_file(spec, studio.width_px, studio.height_px)
+    run_checked(["hyprctl", "hyprpaper", "wallpaper", f"{STUDIO_OUTPUT},{path},cover"])
+    return str(path)
+
+
+def set_studio_tag(address: str, add: bool) -> None:
+    prefix = "+" if add else "-"
+    target = lua_quote(f"address:{address}")
+    hyprctl_eval(
+        f"hl.dispatch(hl.dsp.window.tag({{ tag = {lua_quote(prefix + STUDIO_TAG)}, window = {target} }}))"
+    )
+
+
+def ensure_studio_up(mode: str, scale: float, backdrop: str | None) -> tuple[MonitorInfo, str | None]:
+    expected_w, expected_h = validate_mode(mode)
+    valid_scale = validate_scale(scale)
+    existing = find_studio_monitor()
+    created = False
+    if existing is None:
+        run_checked(["hyprctl", "output", "create", "headless", STUDIO_OUTPUT])
+        created = True
+        for _ in range(MONITOR_SETTLE_ATTEMPTS):
+            existing = find_studio_monitor()
+            if existing is not None:
+                break
+            time.sleep(MONITOR_SETTLE_POLL_S)
+        if existing is None:
+            raise StudioError(f"timed out waiting for {STUDIO_OUTPUT} to appear")
+    lua_monitor = (
+        "hl.monitor({"
+        f" output = {lua_quote(STUDIO_OUTPUT)},"
+        f" mode = {lua_quote(mode)},"
+        f" position = {lua_quote(f'{STUDIO_POS_X}x{STUDIO_POS_Y}')},"
+        f" scale = {valid_scale}"
+        " })"
+    )
+    hyprctl_eval(lua_monitor)
+    updated: MonitorInfo | None = None
+    for _ in range(MONITOR_SETTLE_ATTEMPTS):
+        candidate = find_studio_monitor()
+        if (
+            candidate is not None
+            and candidate.width_px == expected_w
+            and candidate.height_px == expected_h
+            and math.isclose(candidate.scale, valid_scale, rel_tol=1e-3)
+        ):
+            updated = candidate
+            break
+        time.sleep(MONITOR_SETTLE_POLL_S)
+    if updated is None:
+        raise StudioError(
+            f"{STUDIO_OUTPUT} did not settle at {expected_w}x{expected_h} scale={valid_scale}"
+        )
+    assert updated.active_workspace_id > 0, "studio monitor workspace id must be positive"
+    applied_backdrop: str | None = None
+    chosen = backdrop if backdrop is not None else (DEFAULT_BACKDROP if created else None)
+    if chosen is not None and chosen != "none":
+        applied_backdrop = apply_backdrop(updated, chosen)
+    return updated, applied_backdrop
+
+
+def wait_for_window_monitor(address: str, monitor_id: int) -> WindowInfo:
+    for _ in range(WINDOW_MOVE_ATTEMPTS):
+        window = find_window(address)
+        if window is not None and window.monitor_id == monitor_id:
+            return window
+        time.sleep(WINDOW_MOVE_POLL_S)
+    raise StudioError(f"window {address} did not arrive on monitor {monitor_id}")
+
+
+def move_window_silent(address: str, workspace_id: int) -> None:
+    target = lua_quote(f"address:{address}")
+    hyprctl_eval(
+        f"hl.dispatch(hl.dsp.window.move({{ workspace = {workspace_id}, follow = false, window = {target} }}))"
+    )
+
+
+def set_window_floating(address: str, floating: bool) -> None:
+    action = "on" if floating else "off"
+    target = lua_quote(f"address:{address}")
+    hyprctl_eval(
+        f"hl.dispatch(hl.dsp.window.float({{ action = {lua_quote(action)}, window = {target} }}))"
+    )
+
+
+def studio_windows(studio: MonitorInfo) -> list[WindowInfo]:
+    return [w for w in list_windows() if w.monitor_id == studio.monitor_id]
+
+
+def return_windows(
+    studio: MonitorInfo,
+    target_address: str | None,
+    return_all: bool,
+) -> list[dict[str, Any]]:
+    hosted = studio_windows(studio)
+    if target_address is not None:
+        validate_address(target_address)
+        selected = [w for w in hosted if w.address == target_address]
+        if not selected:
+            raise StudioError(f"window {target_address} is not on {STUDIO_OUTPUT}")
+    elif return_all or len(hosted) == 1:
+        selected = hosted
+    elif not hosted:
+        return []
+    else:
+        raise StudioError(
+            f"{len(hosted)} windows are on {STUDIO_OUTPUT}; specify an address or --all"
+        )
+    fallback_monitor = find_primary_physical_monitor()
+    state = read_state()
+    returned: list[dict[str, Any]] = []
+    for window in selected:
+        saved = state.pop(window.address, None)
+        dest_ws = (
+            int(saved["workspace_id"])
+            if saved and int(saved.get("workspace_id", -1)) > 0
+            else fallback_monitor.active_workspace_id
+        )
+        set_studio_tag(window.address, False)
+        move_window_silent(window.address, dest_ws)
+        if saved is not None and bool(saved.get("floating")) != window.floating:
+            set_window_floating(window.address, bool(saved["floating"]))
+        arrived = wait_for_window_monitor(window.address, fallback_monitor.monitor_id)
+        returned.append(
+            {
+                "address": arrived.address,
+                "class": arrived.window_class,
+                "title": arrived.title,
+                "workspace": arrived.workspace_id,
+            }
+        )
+    write_state(state)
+    return returned
+
+
+def read_png_dimensions(path: Path) -> tuple[int, int]:
+    header = path.read_bytes()[:24]
+    if len(header) < 24 or header[:8] != PNG_SIGNATURE or header[12:16] != b"IHDR":
+        raise StudioError(f"invalid PNG header in {path}")
+    width, height = struct.unpack(">II", header[16:24])
+    assert width > 0 and height > 0, f"invalid PNG dimensions {width}x{height}"
+    return width, height
+
+
+def resolve_capture_geometry(
+    studio: MonitorInfo,
+    window_arg: str | None,
+    pad: int,
+) -> tuple[str | None, WindowInfo | None]:
+    if pad < 0:
+        raise StudioError(f"padding must be non-negative, got {pad}")
+    if window_arg is None:
+        return None, None
+    hosted = studio_windows(studio)
+    target: WindowInfo | None = None
+    if window_arg == "auto":
+        if len(hosted) == 1:
+            target = hosted[0]
+        else:
+            return None, None
+    else:
+        validate_address(window_arg)
+        for candidate in hosted:
+            if candidate.address == window_arg:
+                target = candidate
+                break
+        if target is None:
+            raise StudioError(f"window {window_arg} is not on {STUDIO_OUTPUT}")
+    min_x = studio.x
+    min_y = studio.y
+    max_x = studio.x + studio.logical_width
+    max_y = studio.y + studio.logical_height
+    x0 = max(min_x, target.x - pad)
+    y0 = max(min_y, target.y - pad)
+    x1 = min(max_x, target.x + target.width + pad)
+    y1 = min(max_y, target.y + target.height + pad)
+    width = x1 - x0
+    height = y1 - y0
+    assert width > 0 and height > 0, "capture geometry must be positive"
+    return f"{x0},{y0} {width}x{height}", target
+
+
+def monitor_to_dict(monitor: MonitorInfo) -> dict[str, Any]:
+    return {
+        "name": monitor.name,
+        "id": monitor.monitor_id,
+        "width_px": monitor.width_px,
+        "height_px": monitor.height_px,
+        "logical_width": monitor.logical_width,
+        "logical_height": monitor.logical_height,
+        "x": monitor.x,
+        "y": monitor.y,
+        "scale": monitor.scale,
+        "workspace_id": monitor.active_workspace_id,
+    }
+
+
+def cmd_up(args: argparse.Namespace) -> dict[str, Any]:
+    studio, backdrop_path = ensure_studio_up(args.mode, args.scale, args.backdrop)
+    notify(
+        "Hypr Studio Ready",
+        f"{studio.name}: {studio.width_px}x{studio.height_px} @{studio.scale:g}x (ws {studio.active_workspace_id})",
+        args.notify,
+    )
+    return {"monitor": monitor_to_dict(studio), "backdrop": backdrop_path}
+
+
+def cmd_backdrop(args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    if studio is None:
+        raise StudioError(f"{STUDIO_OUTPUT} is not active")
+    path = apply_backdrop(studio, args.backdrop)
+    return {"monitor": STUDIO_OUTPUT, "backdrop": path}
+
+
+def focus_physical_monitor(warp_if_on_studio: bool) -> MonitorInfo:
+    physical = find_primary_physical_monitor()
+    lua = f"hl.dispatch(hl.dsp.focus({{ monitor = {lua_quote(physical.name)} }}))"
+    if warp_if_on_studio:
+        cx = physical.x + physical.logical_width // 2
+        cy = physical.y + physical.logical_height // 2
+        lua = (
+            f"{lua}; "
+            f"local cp = hl.get_cursor_pos(); "
+            f"if cp == nil or cp.x >= {STUDIO_POS_X} or cp.y >= {STUDIO_POS_Y} then "
+            f"hl.dispatch(hl.dsp.cursor.move({{ x = {cx}, y = {cy} }})) end"
+        )
+    hyprctl_eval(lua)
+    return physical
+
+
+def cmd_down(args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    if studio is None:
+        focus_physical_monitor(warp_if_on_studio=True)
+        return {"removed": False, "returned": []}
+    returned = return_windows(studio, None, True)
+    run_checked(["hyprctl", "output", "remove", STUDIO_OUTPUT])
+    for _ in range(MONITOR_SETTLE_ATTEMPTS):
+        if find_studio_monitor() is None:
+            break
+        time.sleep(MONITOR_SETTLE_POLL_S)
+    if find_studio_monitor() is not None:
+        raise StudioError(f"failed to remove {STUDIO_OUTPUT}")
+    write_state({})
+    focus_physical_monitor(warp_if_on_studio=True)
+    notify("Hypr Studio Closed", f"Returned {len(returned)} window(s)", args.notify)
+    return {"removed": True, "returned": returned}
+
+
+def cmd_rescue(args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    returned: list[dict[str, Any]] = []
+    if studio is not None:
+        returned.extend(return_windows(studio, None, True))
+    physical = find_primary_physical_monitor()
+    state = read_state()
+    raw_clients = hyprctl_json("clients")
+    for raw in raw_clients:
+        tags = raw.get("tags") or []
+        addr = str(raw["address"])
+        win = parse_window(raw)
+        is_orphaned_ws = win.workspace_id >= 7 and len(list_monitors()) == 1
+        if STUDIO_TAG in tags or is_orphaned_ws:
+            saved = state.pop(addr, None)
+            dest_ws = (
+                int(saved["workspace_id"])
+                if saved and int(saved.get("workspace_id", -1)) > 0
+                else physical.active_workspace_id
+            )
+            set_studio_tag(addr, False)
+            move_window_silent(addr, dest_ws)
+            if saved is not None and bool(saved.get("floating")) != win.floating:
+                set_window_floating(addr, bool(saved["floating"]))
+            returned.append(
+                {
+                    "address": addr,
+                    "class": win.window_class,
+                    "title": win.title,
+                    "workspace": dest_ws,
+                }
+            )
+    removed = False
+    if find_studio_monitor() is not None:
+        run_checked(["hyprctl", "output", "remove", STUDIO_OUTPUT])
+        for _ in range(MONITOR_SETTLE_ATTEMPTS):
+            if find_studio_monitor() is None:
+                removed = True
+                break
+            time.sleep(MONITOR_SETTLE_POLL_S)
+    write_state({})
+    focus_physical_monitor(warp_if_on_studio=True)
+    notify(
+        "Hypr Studio Rescued",
+        f"Rescued {len(returned)} window(s) back to {physical.name}",
+        args.notify,
+    )
+    return {"rescued": returned, "removed": removed, "focused": physical.name}
+
+
+def cmd_status(_args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    state = read_state()
+    hosted = studio_windows(studio) if studio is not None else []
+    return {
+        "active": studio is not None,
+        "monitor": monitor_to_dict(studio) if studio is not None else None,
+        "windows": [
+            {
+                "address": w.address,
+                "class": w.window_class,
+                "title": w.title,
+                "pid": w.pid,
+                "at": [w.x, w.y],
+                "size": [w.width, w.height],
+                "physical_size": (
+                    [int(round(w.width * studio.scale)), int(round(w.height * studio.scale))]
+                    if studio is not None
+                    else [w.width, w.height]
+                ),
+                "floating": w.floating,
+                "xwayland": w.xwayland,
+                "original_workspace": (state.get(w.address) or {}).get("workspace_id"),
+            }
+            for w in hosted
+        ],
+    }
+
+
+def cmd_waybar(_args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    if studio is None:
+        return {"text": "", "tooltip": "", "class": "inactive"}
+    hosted = studio_windows(studio)
+    lines = [f"{STUDIO_OUTPUT} ({studio.width_px}x{studio.height_px} @{studio.scale:g}x)"]
+    for w in hosted:
+        lines.append(f"• {w.window_class}: {w.title}")
+    if not hosted:
+        lines.append("Empty (no windows)")
+    return {
+        "text": f"󰍹 {len(hosted)}",
+        "tooltip": "\n".join(lines),
+        "class": "active" if hosted else "empty",
+    }
+
+
+def cmd_send(args: argparse.Namespace) -> dict[str, Any]:
+    if args.address is not None:
+        validate_address(args.address)
+        window = find_window(args.address)
+        if window is None:
+            raise StudioError(f"window not found: {args.address}")
+    else:
+        window = get_active_window()
+        if window is None:
+            raise StudioError("no active window to send")
+    studio, backdrop_path = ensure_studio_up(args.mode, args.scale, args.backdrop)
+    if window.monitor_id == studio.monitor_id:
+        set_studio_tag(window.address, True)
+        return {
+            "already_in_studio": True,
+            "address": window.address,
+            "class": window.window_class,
+            "title": window.title,
+            "monitor": monitor_to_dict(studio),
+        }
+    state = read_state()
+    state[window.address] = {
+        "workspace_id": window.workspace_id,
+        "floating": window.floating,
+        "size": [window.width, window.height],
+    }
+    write_state(state)
+    set_studio_tag(window.address, True)
+    move_window_silent(window.address, studio.active_workspace_id)
+    arrived = wait_for_window_monitor(window.address, studio.monitor_id)
+    focus_physical_monitor(warp_if_on_studio=True)
+    dpi_note = "XWayland (1x scaled)" if arrived.xwayland else f"Wayland native ({studio.scale:g}x Retina)"
+    notify(
+        "Sent to Hypr Studio",
+        f"{arrived.window_class}: {arrived.title} [{dpi_note}]",
+        args.notify,
+    )
+    return {
+        "already_in_studio": False,
+        "address": arrived.address,
+        "class": arrived.window_class,
+        "title": arrived.title,
+        "workspace_from": window.workspace_id,
+        "workspace_to": arrived.workspace_id,
+        "xwayland": arrived.xwayland,
+        "backdrop": backdrop_path,
+        "monitor": monitor_to_dict(studio),
+    }
+
+
+def cmd_return(args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    if studio is None:
+        notify("Hypr Studio", "Studio screen is not active", args.notify)
+        return {"returned": [], "removed": False}
+    returned = return_windows(studio, args.address, args.all)
+    removed = False
+    if args.close_when_empty and not studio_windows(studio):
+        run_checked(["hyprctl", "output", "remove", STUDIO_OUTPUT])
+        for _ in range(MONITOR_SETTLE_ATTEMPTS):
+            if find_studio_monitor() is None:
+                removed = True
+                break
+            time.sleep(MONITOR_SETTLE_POLL_S)
+    notify(
+        "Returned from Hypr Studio",
+        f"Returned {len(returned)} window(s)" + (" and closed studio-2x" if removed else ""),
+        args.notify,
+    )
+    return {"returned": returned, "removed": removed}
+
+
+def cmd_frame(args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    if studio is None:
+        raise StudioError(f"{STUDIO_OUTPUT} is not active")
+    address = validate_address(args.address)
+    window = find_window(address)
+    if window is None or window.monitor_id != studio.monitor_id:
+        raise StudioError(f"window {address} is not on {STUDIO_OUTPUT}")
+    target = lua_quote(f"address:{address}")
+    if args.tile or args.preset == "full":
+        set_window_floating(address, False)
+        time.sleep(MONITOR_SETTLE_POLL_S)
+        updated = find_window(address)
+        assert updated is not None
+        return {
+            "address": updated.address,
+            "floating": updated.floating,
+            "at": [updated.x, updated.y],
+            "size": [updated.width, updated.height],
+            "physical_size": [
+                int(round(updated.width * studio.scale)),
+                int(round(updated.height * studio.scale)),
+            ],
+        }
+    if args.preset is not None:
+        preset_size = FRAME_PRESETS[args.preset]
+        assert preset_size is not None
+        target_w, target_h = preset_size
+    else:
+        if args.width is None or args.height is None:
+            raise StudioError("provide --preset or both --width and --height")
+        target_w, target_h = args.width, args.height
+    if target_w <= 0 or target_h <= 0:
+        raise StudioError(f"frame dimensions must be positive: {target_w}x{target_h}")
+    if target_w > studio.logical_width or target_h > studio.logical_height:
+        raise StudioError(
+            f"frame {target_w}x{target_h} exceeds {STUDIO_OUTPUT} logical size "
+            f"{studio.logical_width}x{studio.logical_height}"
+        )
+    pos_x = studio.x + (studio.logical_width - target_w) // 2
+    pos_y = studio.y + (studio.logical_height - target_h) // 2
+    hyprctl_eval(
+        f"hl.dispatch(hl.dsp.window.float({{ action = \"on\", window = {target} }})); "
+        f"hl.dispatch(hl.dsp.window.resize({{ x = {target_w}, y = {target_h}, relative = false, window = {target} }})); "
+        f"hl.dispatch(hl.dsp.window.move({{ x = {pos_x}, y = {pos_y}, relative = false, window = {target} }}))"
+    )
+    time.sleep(MONITOR_SETTLE_POLL_S)
+    updated = find_window(address)
+    assert updated is not None
+    return {
+        "address": updated.address,
+        "floating": updated.floating,
+        "at": [updated.x, updated.y],
+        "size": [updated.width, updated.height],
+        "physical_size": [
+            int(round(updated.width * studio.scale)),
+            int(round(updated.height * studio.scale)),
+        ],
+    }
+
+
+def cmd_key(args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    if studio is None:
+        raise StudioError(f"{STUDIO_OUTPUT} is not active")
+    address = validate_address(args.address)
+    window = find_window(address)
+    if window is None or window.monitor_id != studio.monitor_id:
+        raise StudioError(f"window {address} is not on {STUDIO_OUTPUT}")
+    target = lua_quote(f"address:{address}")
+    hyprctl_eval(
+        f"hl.dispatch(hl.dsp.send_shortcut({{ window = {target}, mods = {lua_quote(args.mods)}, key = {lua_quote(args.key)} }}))"
+    )
+    return {"address": address, "mods": args.mods, "key": args.key}
+
+
+def cmd_shot(args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    if studio is None:
+        raise StudioError(f"{STUDIO_OUTPUT} is not active")
+    if args.output:
+        out_path = Path(args.output).expanduser().resolve()
+    else:
+        timestamp = time.strftime("%Y%m%d-%H%M%S")
+        out_path = Path.home() / "Pictures" / "Screenshots" / f"studio-{timestamp}.png"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    geometry, target = resolve_capture_geometry(studio, args.window, args.pad)
+    if geometry is not None:
+        run_checked(["grim", "-g", geometry, str(out_path)], timeout_s=CAPTURE_TIMEOUT_S)
+    else:
+        run_checked(["grim", "-o", STUDIO_OUTPUT, str(out_path)], timeout_s=CAPTURE_TIMEOUT_S)
+    width_px, height_px = read_png_dimensions(out_path)
+    byte_count = out_path.stat().st_size
+    if args.copy:
+        run_checked(["wl-copy", "--type", "image/png"], input_bytes=out_path.read_bytes())
+    notify(
+        "Hypr Studio Shot",
+        f"{width_px}x{height_px} ({byte_count // 1024} KiB) -> {out_path.name}",
+        args.notify,
+    )
+    return {
+        "path": str(out_path),
+        "width_px": width_px,
+        "height_px": height_px,
+        "bytes": byte_count,
+        "copied": bool(args.copy),
+        "window": target.address if target is not None else None,
+    }
+
+
+def probe_video(path: Path) -> dict[str, Any]:
+    completed = run_checked(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,pix_fmt,codec_name:format=duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        timeout_s=CAPTURE_TIMEOUT_S,
+    )
+    data = json.loads(completed.stdout.decode("utf-8"))
+    stream = (data.get("streams") or [{}])[0]
+    fmt = data.get("format") or {}
+    return {
+        "width_px": int(stream.get("width", 0)),
+        "height_px": int(stream.get("height", 0)),
+        "pix_fmt": str(stream.get("pix_fmt", "")),
+        "codec": str(stream.get("codec_name", "")),
+        "duration_s": round(float(fmt.get("duration", 0.0)), 3),
+    }
+
+
+def cmd_clip(args: argparse.Namespace) -> dict[str, Any]:
+    studio = find_studio_monitor()
+    if studio is None:
+        raise StudioError(f"{STUDIO_OUTPUT} is not active")
+    if not math.isfinite(args.duration) or args.duration <= 0.0:
+        raise StudioError(f"duration must be a positive number, got {args.duration}")
+    if args.output:
+        out_path = Path(args.output).expanduser().resolve()
+    else:
+        timestamp = time.strftime("%Y%m%d-%H%M%S")
+        out_path = Path.home() / "Videos" / f"studio-{timestamp}.mp4"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_path = out_path.with_suffix(".raw.mp4")
+    geometry, target = resolve_capture_geometry(studio, args.window, args.pad)
+    rec_cmd = ["wf-recorder", "-y", "-f", str(raw_path), "-c", "libx264", "-p", "crf=16", "-p", "preset=ultrafast"]
+    if geometry is not None:
+        rec_cmd.extend(["-g", geometry])
+    else:
+        rec_cmd.extend(["-o", STUDIO_OUTPUT])
+    proc = subprocess.Popen(rec_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        time.sleep(args.duration)
+        proc.send_signal(signal.SIGINT)
+        _stdout, stderr = proc.communicate(timeout=CAPTURE_TIMEOUT_S)
+    except Exception:
+        proc.kill()
+        proc.wait()
+        raw_path.unlink(missing_ok=True)
+        raise
+    if not raw_path.exists() or raw_path.stat().st_size == 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()
+        raw_path.unlink(missing_ok=True)
+        raise StudioError(f"wf-recorder produced no output: {detail}")
+    try:
+        run_checked(
+            [
+                "ffmpeg",
+                "-y",
+                "-i",
+                str(raw_path),
+                "-vf",
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_range=tv,format=yuv420p",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                str(args.crf),
+                "-color_range",
+                "tv",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ],
+            timeout_s=ENCODE_TIMEOUT_S,
+        )
+    finally:
+        raw_path.unlink(missing_ok=True)
+    meta = probe_video(out_path)
+    byte_count = out_path.stat().st_size
+    notify(
+        "Hypr Studio Clip",
+        f"{meta['width_px']}x{meta['height_px']} {meta['duration_s']}s -> {out_path.name}",
+        args.notify,
+    )
+    return {
+        "path": str(out_path),
+        **meta,
+        "bytes": byte_count,
+        "window": target.address if target is not None else None,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="hypr-studio")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_up = sub.add_parser("up")
+    p_up.add_argument("--mode", default=DEFAULT_MODE)
+    p_up.add_argument("--scale", type=float, default=DEFAULT_SCALE)
+    p_up.add_argument("--backdrop", default=DEFAULT_BACKDROP)
+    p_up.add_argument("--notify", action="store_true")
+    p_up.set_defaults(handler=cmd_up)
+
+    p_bg = sub.add_parser("backdrop")
+    p_bg.add_argument("backdrop")
+    p_bg.set_defaults(handler=cmd_backdrop)
+
+    p_down = sub.add_parser("down")
+    p_down.add_argument("--notify", action="store_true")
+    p_down.set_defaults(handler=cmd_down)
+
+    p_rescue = sub.add_parser("rescue")
+    p_rescue.add_argument("--notify", action="store_true")
+    p_rescue.set_defaults(handler=cmd_rescue)
+
+    p_status = sub.add_parser("status")
+    p_status.set_defaults(handler=cmd_status)
+
+    p_waybar = sub.add_parser("waybar")
+    p_waybar.set_defaults(handler=cmd_waybar, raw_json=True)
+
+    p_send = sub.add_parser("send")
+    p_send.add_argument("address", nargs="?")
+    p_send.add_argument("--mode", default=DEFAULT_MODE)
+    p_send.add_argument("--scale", type=float, default=DEFAULT_SCALE)
+    p_send.add_argument("--backdrop")
+    p_send.add_argument("--notify", action="store_true")
+    p_send.set_defaults(handler=cmd_send)
+
+    p_ret = sub.add_parser("return")
+    p_ret.add_argument("address", nargs="?")
+    p_ret.add_argument("--all", action="store_true")
+    p_ret.add_argument("--close-when-empty", action="store_true")
+    p_ret.add_argument("--notify", action="store_true")
+    p_ret.set_defaults(handler=cmd_return)
+
+    p_frame = sub.add_parser("frame")
+    p_frame.add_argument("address")
+    p_frame.add_argument("--preset", choices=sorted(FRAME_PRESETS.keys()))
+    p_frame.add_argument("--width", type=int)
+    p_frame.add_argument("--height", type=int)
+    p_frame.add_argument("--tile", action="store_true")
+    p_frame.set_defaults(handler=cmd_frame)
+
+    p_key = sub.add_parser("key")
+    p_key.add_argument("address")
+    p_key.add_argument("key")
+    p_key.add_argument("--mods", default="")
+    p_key.set_defaults(handler=cmd_key)
+
+    p_shot = sub.add_parser("shot")
+    p_shot.add_argument("output", nargs="?")
+    p_shot.add_argument("--window")
+    p_shot.add_argument("--pad", type=int, default=0)
+    p_shot.add_argument("--copy", action="store_true")
+    p_shot.add_argument("--notify", action="store_true")
+    p_shot.set_defaults(handler=cmd_shot)
+
+    p_clip = sub.add_parser("clip")
+    p_clip.add_argument("output", nargs="?")
+    p_clip.add_argument("--duration", type=float, required=True)
+    p_clip.add_argument("--window")
+    p_clip.add_argument("--pad", type=int, default=0)
+    p_clip.add_argument("--crf", type=int, default=18)
+    p_clip.add_argument("--notify", action="store_true")
+    p_clip.set_defaults(handler=cmd_clip)
+
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        result = args.handler(args)
+    except StudioError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+        return 1
+    if getattr(args, "raw_json", False):
+        print(json.dumps(result))
+    else:
+        print(json.dumps({"ok": True, **result}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

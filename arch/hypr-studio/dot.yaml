@@ -1,0 +1,17 @@
+linux[whoami.distro^="Arch"]:
+  installs:
+    cmd: |
+      if ! command -v agent-desktop >/dev/null 2>&1; then
+        npm install -g agent-desktop
+      fi
+    depends:
+      - /arch/hyprland
+      - /arch/wf-recorder
+      - /tools/ffmpeg
+      - /tools/jq
+      - /lib/wl-clipboard
+      - /languages/javascript
+      - /languages/python
+  links:
+    studio.lua: ~/.config/hypr/conf.d/studio.lua
+    hypr-studio: ~/.local/bin/hypr-studio
