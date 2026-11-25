@@ -13,8 +13,7 @@ linux|darwin:
       chmod +x "$HOME/.dotfiles/ai/antigravity-cli/git.sh"
 
       mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli" "$HOME/.gemini/antigravity/bin"
-      ln -sfn "$HOME/.agents/skills" "$HOME/.gemini/config/skills"
-      ln -sfn "$HOME/.agents/skills" "$HOME/.gemini/antigravity-cli/skills"
+      rm -f "$HOME/.gemini/config/skills" "$HOME/.gemini/antigravity-cli/skills"
 
       mcp_cfg="$HOME/.gemini/config/mcp_config.json"
       if [ ! -f "$mcp_cfg" ] || [ ! -s "$mcp_cfg" ]; then
@@ -38,7 +37,22 @@ linux|darwin:
                 "PORTAL_URL": "http://127.0.0.1:43110",
                 "BRAIN_PORTAL_SIGNING_KEY": ($ENV.HOME + "/.ssh/agents/antigravity"),
                 "BRAIN_PORTAL_PRINCIPAL": "agent:antigravity",
-                "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/antigravity.gitconfig")
+                "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/antigravity.gitconfig"),
+                "LANGFUSE_BASE_URL": "https://langfuse.disusered.com",
+                "LANGFUSE_PUBLIC_KEY_CRED": ($ENV.HOME + "/.config/brain-langfuse/credentials/langfuse-public-key.cred"),
+                "LANGFUSE_SECRET_KEY_CRED": ($ENV.HOME + "/.config/brain-langfuse/credentials/langfuse-secret-key.cred")
+              }
+            },
+            "monad": {
+              "command": "node",
+              "args": [
+                ($ENV.HOME + "/Development/ME/herding-cats/projects/monad/scripts/mcp/monad-mcp.mjs"),
+                "--harness",
+                "antigravity"
+              ],
+              "env": {
+                "MONAD_MCP_URL": "https://monad.disusered.com/api/v1/mcp",
+                "MONAD_SIGNING_KEY_PATH": ($ENV.HOME + "/.ssh/agents/antigravity")
               }
             },
             "motion": {
@@ -68,6 +82,14 @@ linux|darwin:
             "work-dag": {
               "command": "python3",
               "args": [($ENV.HOME + "/.dotfiles/ai/agent-skills/work-dag/scripts/mcp_server.py")]
+            },
+            "flow": {
+              "command": "/usr/bin/node",
+              "args": [($ENV.HOME + "/.local/share/flow-mcp/dist/index.js")],
+              "env": {
+                "FLOW_MCP_CHROME": "/usr/bin/google-chrome-stable",
+                "FLOW_MCP_CDP_TARGET": "chrome"
+              }
             }
           }
         )
@@ -107,10 +129,11 @@ linux|darwin:
       tmp_shared="$(mktemp)"
       /usr/bin/jq --slurpfile managed "$HOME/.dotfiles/ai/antigravity-cli/global-grants.json" '
         $managed[0] as $m
+        | (($m.retire // [])) as $retire
         | .userSettings.globalPermissionGrants.allow =
-            ((.userSettings.globalPermissionGrants.allow // []) + ($m.allow - (.userSettings.globalPermissionGrants.allow // [])))
+            ((((.userSettings.globalPermissionGrants.allow // []) - $retire) + $m.allow) | unique)
         | .userSettings.globalPermissionGrants.ask =
-            ((.userSettings.globalPermissionGrants.ask // []) + ($m.ask - (.userSettings.globalPermissionGrants.ask // [])))
+            ((((.userSettings.globalPermissionGrants.ask // []) - $retire) + $m.ask) | unique)
       ' "$shared_cfg" > "$tmp_shared"
       chmod 600 "$tmp_shared"
       mv "$tmp_shared" "$shared_cfg"
@@ -118,7 +141,9 @@ linux|darwin:
       - /ai/agent-instructions
       - /ai/agent-skills
   links:
-    skills.json: ~/.gemini/config/skills.json
+    skills.json:
+      - ~/.gemini/config/skills.json
+      - ~/.gemini/antigravity-cli/skills.json
     title.sh: ~/.gemini/antigravity-cli/title.sh
     git.sh: ~/.gemini/antigravity/bin/git
     agy.zsh: ~/.config/zsh/5007_agy.zsh

@@ -122,6 +122,8 @@
     "command(cargo check)",
     "command(cargo test)",
     "command(cargo clippy)",
+    "command(pnpm --dir projects/monad run sim)",
+    "command(regex:^git +push +origin +[A-Za-z0-9_./-]+:refs/heads/land/[A-Za-z0-9_./-]+$)",
 
     "mcp(work-dag/check)",
     "mcp(work-dag/ready)",
@@ -132,9 +134,18 @@
     "mcp(work-dag/pushback)",
     "mcp(work-dag/release)",
     "mcp(work-dag/review)",
-    "mcp(work-dag/add)"
+    "mcp(work-dag/add)",
+    "mcp(monad/canvas_inspect)",
+    "mcp(monad/canvas_save)",
+    "mcp(monad/data_query)",
+    "mcp(monad/capability_render)",
+    "mcp(monad/board_post)",
+    "mcp(monad/board_tail)",
+    "mcp(monad/board_claim)",
+    "mcp(monad/board_wait)"
   ],
   "ask": [
+    "mcp(monad/canvas_archive)",
     "command(regex:^find .* -(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)( .*)?$)",
     "command(regex:^rg .*--pre.*$)",
     "command(regex:^git .*--output.*$)",
@@ -205,8 +216,6 @@
     "command(rm -fr)"
   ],
   "deny": [
-    "command(tofu)",
-    "command(terraform)",
     "command(git commit --no-gpg-sign)",
     "command(git -c commit.gpgsign=false)"
   ],

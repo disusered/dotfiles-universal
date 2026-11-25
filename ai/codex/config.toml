@@ -3,10 +3,10 @@ approval_policy = "on-request"
 approvals_reviewer = "auto_review"
 sandbox_mode = "workspace-write"
 commit_attribution = ""
-model = "gpt-6.1-sol"
+model = "gpt-6.2-astra"
 model_verbosity = "low"
-model_reasoning_effort = "high"
-plan_mode_reasoning_effort = "high"
+model_reasoning_effort = "medium"
+plan_mode_reasoning_effort = "xhigh"
 service_tier = "default"
 
 [features]
@@ -204,7 +204,103 @@ trust_level = "trusted"
 enabled = true
 
 [plugins."superpowers@openai-curated"]
-enabled = true
+enabled = false
+
+[[skills.config]]
+name = "ask-matt"
+enabled = false
+
+[[skills.config]]
+name = "code-review"
+enabled = false
+
+[[skills.config]]
+name = "codebase-design"
+enabled = false
+
+[[skills.config]]
+name = "diagnosing-bugs"
+enabled = false
+
+[[skills.config]]
+name = "doc-coauthoring"
+enabled = false
+
+[[skills.config]]
+name = "documentation-and-adrs"
+enabled = false
+
+[[skills.config]]
+name = "grill-with-docs"
+enabled = false
+
+[[skills.config]]
+name = "implement"
+enabled = false
+
+[[skills.config]]
+name = "implement-spec"
+enabled = false
+
+[[skills.config]]
+name = "improve-codebase-architecture"
+enabled = false
+
+[[skills.config]]
+name = "migrate-to-shoehorn"
+enabled = false
+
+[[skills.config]]
+name = "retro"
+enabled = false
+
+[[skills.config]]
+name = "scaffold-exercises"
+enabled = false
+
+[[skills.config]]
+name = "setup-matt-pocock-skills"
+enabled = false
+
+[[skills.config]]
+name = "setup-pre-commit"
+enabled = false
+
+[[skills.config]]
+name = "setup-ts-deep-modules"
+enabled = false
+
+[[skills.config]]
+name = "tdd"
+enabled = false
+
+[[skills.config]]
+name = "to-questionnaire"
+enabled = false
+
+[[skills.config]]
+name = "to-spec"
+enabled = false
+
+[[skills.config]]
+name = "to-tickets"
+enabled = false
+
+[[skills.config]]
+name = "triage"
+enabled = false
+
+[[skills.config]]
+name = "wayfinder"
+enabled = false
+
+[[skills.config]]
+name = "webapp-testing"
+enabled = false
+
+[[skills.config]]
+name = "writing-prs"
+enabled = false
 
 [marketplaces.openviking-plugins-local]
 last_updated = "2026-06-28T17:27:01Z"
@@ -243,20 +339,17 @@ trusted_hash = "sha256:37246c58dda596dfef66427d1813722e04f53d3493c705b1a045c5c60
 
 [mcp_servers.brain-portal]
 command = "node"
-args = [
-  "/home/carlos/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js",
-  "--portal-url",
-  "http://127.0.0.1:43110",
-  "--polychrome-root",
-  "/home/carlos/Development/ME/herding-cats",
-]
+args = ["/home/carlos/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js", "--portal-url", "http://127.0.0.1:43110", "--polychrome-root", "/home/carlos/Development/ME/herding-cats"]
 startup_timeout_sec = 30.0
 
 [mcp_servers.brain-portal.env]
-PORTAL_URL = "http://127.0.0.1:43110"
-BRAIN_PORTAL_SIGNING_KEY = "/home/carlos/.ssh/agents/codex"
 BRAIN_PORTAL_PRINCIPAL = "agent:codex"
+BRAIN_PORTAL_SIGNING_KEY = "/home/carlos/.ssh/agents/codex"
 GIT_CONFIG_GLOBAL = "/home/carlos/.dotfiles/tools/git/agents/codex.gitconfig"
+LANGFUSE_BASE_URL = "https://langfuse.disusered.com"
+LANGFUSE_PUBLIC_KEY_CRED = "/home/carlos/.config/brain-langfuse/credentials/langfuse-public-key.cred"
+LANGFUSE_SECRET_KEY_CRED = "/home/carlos/.config/brain-langfuse/credentials/langfuse-secret-key.cred"
+PORTAL_URL = "http://127.0.0.1:43110"
 
 [mcp_servers.motion]
 url = "https://mcp.motion.dev"
@@ -299,24 +392,35 @@ GHIDRA_INSTALL_DIR = "/home/carlos/.local/opt/ghidra_12.1.4_PUBLIC"
 JAVA_HOME = "/home/carlos/.sdkman/candidates/java/21.0.12+1.1-tem"
 PATH = "/usr/bin:/bin"
 
+[mcp_servers.flow]
+command = "/usr/bin/node"
+args = ["/home/carlos/.local/share/flow-mcp/dist/index.js"]
+startup_timeout_sec = 30.0
+
+[mcp_servers.flow.env]
+FLOW_MCP_CDP_TARGET = "chrome"
+FLOW_MCP_CHROME = "/usr/bin/google-chrome-stable"
+
 [mcp_servers.node_repl]
+args = []
 command = "/usr/lib/chatgpt/resources/cua_node/bin/node_repl"
-startup_timeout_sec = 120.0
+env_vars = ["BROWSER_USE_ACCESS_EXECUTOR_ID", "BROWSER_USE_ACCESS_PIPE_PATH", "BROWSER_USE_ACCESS_VERIFYING_IDENTITY"]
+startup_timeout_sec = 120
 
 [mcp_servers.node_repl.env]
-BROWSER_USE_AVAILABLE_BACKENDS = "chrome,iab"
-BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
-BROWSER_USE_CODEX_APP_VERSION = "26.917.61114"
-BROWSER_USE_TINYSKY_ENABLED = "1"
-CODEX_CLI_PATH = "/usr/lib/chatgpt/resources/codex"
-CODEX_HOME = "/home/carlos/.codex"
-NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER = ""
-NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME = ""
 NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS = "1000"
 NODE_REPL_NODE_MODULE_DIRS = "/usr/lib/chatgpt/resources/cua_node/lib/node_modules"
 NODE_REPL_NODE_PATH = "/usr/lib/chatgpt/resources/cua_node/bin/node"
 NODE_REPL_TRUSTED_CODE_PATHS = "/home/carlos/.codex:/usr/lib/chatgpt/resources/cua_node/lib/node_modules"
-NODE_REPL_TRUSTED_SERVICES = '{"browser":"/home/carlos/.codex/plugins/cache/openai-bundled/browser/26.917.61114/scripts/browser-service.mjs"}'
+CODEX_HOME = "/home/carlos/.codex"
+BROWSER_USE_AVAILABLE_BACKENDS = "chrome,iab,mcpapps"
+BROWSER_USE_TINYSKY_ENABLED = "1"
+NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER = ""
+NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME = ""
+BROWSER_USE_CODEX_APP_BUILD_FLAVOR = "prod"
+BROWSER_USE_CODEX_APP_VERSION = "26.1106.51428"
+NODE_REPL_TRUSTED_SERVICES = '{"browser":"/home/carlos/.codex/plugins/cache/openai-bundled/browser/26.1106.51428/scripts/browser-service.mjs"}'
+CODEX_CLI_PATH = "/usr/lib/chatgpt/resources/codex"
 
 [mcp_servers.figma]
 url = "https://mcp.figma.com/mcp"
@@ -330,6 +434,15 @@ url = "https://okf.iteramind.dev/mcp"
 
 [mcp_servers.twenty]
 url = "https://crm.setec.one/mcp"
+
+[mcp_servers.monad]
+command = "node"
+args = ["/home/carlos/Development/ME/herding-cats/projects/monad/scripts/mcp/monad-mcp.mjs", "--harness", "codex"]
+startup_timeout_sec = 30.0
+
+[mcp_servers.monad.env]
+MONAD_MCP_URL = "https://monad.disusered.com/api/v1/mcp"
+MONAD_SIGNING_KEY_PATH = "/home/carlos/.ssh/agents/codex"
 
 [apps.connector_76869538009648d5b282a4bb21c3d157.tools."github.create_pull_request"]
 approval_mode = "approve"
@@ -349,7 +462,6 @@ enabled = false
 [desktop]
 conversationDetailMode = "STEPS_PROSE"
 ambient-suggestions-enabled = true
-followUpQueueMode = "queue"
 git-branch-prefix = "feature/"
 reviewDelivery = "detached"
 git-pr-instructions = ""
@@ -358,6 +470,7 @@ selected-avatar-id = "seedy"
 appearanceLightCodeThemeId = "catppuccin"
 usePointerCursors = false
 appearanceDarkCodeThemeId = "catppuccin"
+migratedFollowUpQueueToSteer = true
 
 [desktop.appearanceLightChromeTheme]
 accent = "#8839ef"
@@ -454,8 +567,8 @@ enabled = true
 [plugins."chrome@openai-bundled"]
 enabled = true
 
-[plugins."skyrim-courier@personal"]
-enabled = false
-
 [plugins."unified-computer-use@openai-bundled"]
+enabled = true
+
+[plugins."neon-postgres@plugins-cli"]
 enabled = true

@@ -63,14 +63,56 @@
       "mcp__plugin_openviking-memory_openviking__glob",
       "mcp__plugin_openviking-memory_openviking__code_outline",
       "mcp__plugin_openviking-memory_openviking__code_search",
-      "mcp__plugin_openviking-memory_openviking__code_expand"
+      "mcp__plugin_openviking-memory_openviking__code_expand",
+      "mcp__monad__canvas_inspect",
+      "mcp__monad__canvas_save",
+      "mcp__monad__projection_view",
+      "mcp__monad__projection_list",
+      "mcp__monad__design_system_list",
+      "mcp__monad__design_system_inspect",
+      "mcp__monad__design_system_save",
+      "mcp__monad__design_system_bind",
+      "mcp__monad__data_query",
+      "mcp__monad__data_query_batch",
+      "mcp__monad__spaces_list",
+      "mcp__monad__capability_render",
+      "mcp__monad__board_post",
+      "mcp__monad__board_tail",
+      "mcp__monad__board_claim",
+      "mcp__monad__board_wait",
+      "Bash(git push origin *:refs/heads/land/*)",
+      "Bash(pnpm --dir projects/monad run sim)"
     ],
     "defaultMode": "auto"
   },
-  "model": "fable",
+  "model": "opus",
   "skillOverrides": {
     "template": "off",
-    "frontend-design": "off"
+    "frontend-design": "off",
+    "ask-matt": "off",
+    "code-review": "off",
+    "codebase-design": "off",
+    "diagnosing-bugs": "off",
+    "doc-coauthoring": "off",
+    "documentation-and-adrs": "off",
+    "grill-with-docs": "off",
+    "implement": "off",
+    "implement-spec": "off",
+    "improve-codebase-architecture": "off",
+    "migrate-to-shoehorn": "off",
+    "retro": "off",
+    "scaffold-exercises": "off",
+    "setup-matt-pocock-skills": "off",
+    "setup-pre-commit": "off",
+    "setup-ts-deep-modules": "off",
+    "tdd": "off",
+    "to-questionnaire": "off",
+    "to-spec": "off",
+    "to-tickets": "off",
+    "triage": "off",
+    "wayfinder": "off",
+    "webapp-testing": "off",
+    "writing-prs": "off"
   },
   "hooks": {
     "PreToolUse": [
@@ -111,7 +153,8 @@
     "pyright-lsp@claude-plugins-official": true,
     "mcp-server-dev@claude-plugins-official": true,
     "claude-security@claude-plugins-official": true,
-    "cc-plugin-you-should-know@builtin": true
+    "cc-plugin-you-should-know@builtin": false,
+    "neon-postgres@neon": true
   },
   "extraKnownMarketplaces": {
     "openviking-plugins-local": {
@@ -131,7 +174,7 @@
       "effortLevel": "medium"
     },
     "claude-opus-5-5": {
-      "effortLevel": "xhigh"
+      "effortLevel": "high"
     },
     "claude-fable-5-2": {
       "effortLevel": "high"

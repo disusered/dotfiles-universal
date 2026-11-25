@@ -34,7 +34,23 @@ linux|darwin:
               "PORTAL_URL": "http://127.0.0.1:43110",
               "BRAIN_PORTAL_SIGNING_KEY": ($ENV.HOME + "/.ssh/agents/claude"),
               "BRAIN_PORTAL_PRINCIPAL": "agent:claude",
-              "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/claude.gitconfig")
+              "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/claude.gitconfig"),
+              "LANGFUSE_BASE_URL": "https://langfuse.disusered.com",
+              "LANGFUSE_PUBLIC_KEY_CRED": ($ENV.HOME + "/.config/brain-langfuse/credentials/langfuse-public-key.cred"),
+              "LANGFUSE_SECRET_KEY_CRED": ($ENV.HOME + "/.config/brain-langfuse/credentials/langfuse-secret-key.cred")
+            }
+          },
+          "monad": {
+            "type": "stdio",
+            "command": "node",
+            "args": [
+              ($ENV.HOME + "/Development/ME/herding-cats/projects/monad/scripts/mcp/monad-mcp.mjs"),
+              "--harness",
+              "claude"
+            ],
+            "env": {
+              "MONAD_MCP_URL": "https://monad.disusered.com/api/v1/mcp",
+              "MONAD_SIGNING_KEY_PATH": ($ENV.HOME + "/.ssh/agents/claude")
             }
           }
         })
