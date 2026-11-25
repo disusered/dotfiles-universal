@@ -1,0 +1,80 @@
+linux[whoami.distro^="Arch"]:
+  installs:
+    cmd: |
+      set -eu
+      FLOW_MCP_REF="b64538ae8ab8d8dc1be07b7a8990554957d365bb"
+      INSTALL_DIR="$HOME/.local/share/flow-mcp"
+      PATCH_SCRIPT="$HOME/.dotfiles/ai/flow-mcp/patch-chrome.mjs"
+      CHROME_BIN="/usr/bin/google-chrome-stable"
+      NODE_BIN="/usr/bin/node"
+      ENTRY="$INSTALL_DIR/dist/index.js"
+
+      if [ ! -d "$INSTALL_DIR/.git" ]; then
+        mkdir -p "$(dirname "$INSTALL_DIR")"
+        git clone https://github.com/GTAI-1/flow-mcp.git "$INSTALL_DIR"
+      fi
+
+      needs_build=0
+      if [ "$(git -C "$INSTALL_DIR" rev-parse HEAD 2>/dev/null || true)" != "$FLOW_MCP_REF" ]; then
+        git -C "$INSTALL_DIR" checkout -- src/chrome.ts >/dev/null 2>&1 || true
+        git -C "$INSTALL_DIR" fetch origin
+        git -C "$INSTALL_DIR" checkout --detach "$FLOW_MCP_REF"
+        needs_build=1
+      fi
+
+      before_patch="$(sha256sum "$INSTALL_DIR/src/chrome.ts" | cut -d' ' -f1)"
+      "$NODE_BIN" "$PATCH_SCRIPT" "$INSTALL_DIR/src/chrome.ts"
+      after_patch="$(sha256sum "$INSTALL_DIR/src/chrome.ts" | cut -d' ' -f1)"
+      if [ "$before_patch" != "$after_patch" ]; then
+        needs_build=1
+      fi
+
+      if [ "$needs_build" -eq 1 ] || [ ! -f "$ENTRY" ] || [ ! -d "$INSTALL_DIR/node_modules" ]; then
+        PATH="/usr/bin:/bin" npm --prefix "$INSTALL_DIR" ci --ignore-scripts --no-audit --no-fund
+        PATH="/usr/bin:/bin" npm --prefix "$INSTALL_DIR" run build
+      fi
+
+      mcp_cfg="$HOME/.gemini/config/mcp_config.json"
+      if [ -d "$HOME/.gemini/config" ]; then
+        if [ ! -f "$mcp_cfg" ] || [ ! -s "$mcp_cfg" ]; then
+          printf '{}\n' > "$mcp_cfg"
+        fi
+        tmp_mcp="$(mktemp)"
+        /usr/bin/jq --arg entry "$ENTRY" --arg node "$NODE_BIN" --arg chrome "$CHROME_BIN" '
+          .mcpServers = ((.mcpServers // {}) + {
+            "flow": {
+              "command": $node,
+              "args": [$entry],
+              "env": {
+                "FLOW_MCP_CHROME": $chrome,
+                "FLOW_MCP_CDP_TARGET": "chrome"
+              }
+            }
+          })
+        ' "$mcp_cfg" > "$tmp_mcp"
+        mv "$tmp_mcp" "$mcp_cfg"
+      fi
+
+      if command -v claude >/dev/null 2>&1; then
+        if ! /usr/bin/jq -e --arg entry "$ENTRY" --arg node "$NODE_BIN" --arg chrome "$CHROME_BIN" '
+          .mcpServers.flow
+          | .command == $node
+            and .args == [$entry]
+            and .env.FLOW_MCP_CHROME == $chrome
+            and .env.FLOW_MCP_CDP_TARGET == "chrome"
+        ' "$HOME/.claude.json" >/dev/null 2>&1; then
+          claude mcp remove flow -s user >/dev/null 2>&1 || true
+          claude mcp add flow --scope user --transport stdio \
+            -e "FLOW_MCP_CHROME=$CHROME_BIN" \
+            -e "FLOW_MCP_CDP_TARGET=chrome" \
+            -- "$NODE_BIN" "$ENTRY"
+        fi
+      fi
+
+      if command -v pi >/dev/null 2>&1; then
+        pi mcp add flow \
+          --env "FLOW_MCP_CHROME=$CHROME_BIN" \
+          --env "FLOW_MCP_CDP_TARGET=chrome" \
+          --description "Automate Google Flow (images, videos, characters, narration, captions, cuts) in Chrome" \
+          -- "$NODE_BIN" "$ENTRY"
+      fi
