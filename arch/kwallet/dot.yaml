@@ -1,3 +1,6 @@
 linux[whoami.distro^="Arch"]:
   installs:
     cmd: sudo pacman -S --noconfirm --needed kwallet kwallet5 kwalletmanager
+  links:
+    kwalletrc: ~/.config/kwalletrc
+    org.freedesktop.secrets.service: ~/.local/share/dbus-1/services/org.freedesktop.secrets.service
