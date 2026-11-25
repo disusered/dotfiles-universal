@@ -1,0 +1,6 @@
+linux[whoami.distro^="Arch"]:
+  installs:
+    cmd: command -v colab &>/dev/null || uv tool install google-colab-cli
+    depends:
+      - /languages/python/uv
+      - /arch/kwallet
