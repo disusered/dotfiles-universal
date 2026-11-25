@@ -1,5 +1,33 @@
 {
   "outputStyle": "Plain English",
+  "skillOverrides": {
+    "template": "off",
+    "frontend-design": "off",
+    "ask-matt": "off",
+    "code-review": "off",
+    "codebase-design": "off",
+    "diagnosing-bugs": "off",
+    "doc-coauthoring": "off",
+    "documentation-and-adrs": "off",
+    "grill-with-docs": "off",
+    "implement": "off",
+    "implement-spec": "off",
+    "improve-codebase-architecture": "off",
+    "migrate-to-shoehorn": "off",
+    "retro": "off",
+    "scaffold-exercises": "off",
+    "setup-matt-pocock-skills": "off",
+    "setup-pre-commit": "off",
+    "setup-ts-deep-modules": "off",
+    "tdd": "off",
+    "to-questionnaire": "off",
+    "to-spec": "off",
+    "to-tickets": "off",
+    "triage": "off",
+    "wayfinder": "off",
+    "webapp-testing": "off",
+    "writing-prs": "off"
+  },
   "env": {
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"
   },
