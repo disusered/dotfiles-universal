@@ -21,36 +21,33 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Context-aware show/hide of a special workspace
+    #[command(about = "Context-aware show/hide of a special workspace")]
     Toggle {
-        /// Name of the workspace to toggle
+        #[arg(help = "Name of the workspace to toggle")]
         workspace: String,
     },
-    /// Ensure a workspace is visible and focused, spawning on miss even
-    /// when the workspace's toggle_spawns=false (for IDE/leader triggers)
+    #[command(about = "Ensure a workspace is visible and focused, spawning on miss")]
     Open {
-        /// Name of the workspace to open
+        #[arg(help = "Name of the workspace to open")]
         workspace: String,
     },
-    /// Explicitly spawn a new instance in a special workspace
+    #[command(about = "Explicitly spawn a new instance in a special workspace")]
     Spawn {
-        /// Name of the workspace to spawn into
+        #[arg(help = "Name of the workspace to spawn into")]
         workspace: String,
     },
-    /// Bare togglespecialworkspace (no context logic)
+    #[command(about = "Bare togglespecialworkspace (no context logic)")]
     Raw {
-        /// Name of the workspace to toggle
+        #[arg(help = "Name of the workspace to toggle")]
         workspace: String,
     },
-    /// List configured workspaces
+    #[command(about = "List configured workspaces")]
     List,
-    /// Dismiss all pyprland scratchpads
+    #[command(about = "Dismiss all pyprland scratchpads")]
     DismissScratchpads,
-    /// Long-running watcher: auto-eject stray windows that land on
-    /// hyprspace-managed special workspaces with a non-matching class.
+    #[command(about = "Auto-eject stray windows from managed special workspaces")]
     Watch,
-    /// Eject the focused window from its special workspace to the
-    /// monitor's regular active workspace.
+    #[command(about = "Eject the focused window from its special workspace")]
     Eject,
 }
 

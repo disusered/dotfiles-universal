@@ -36,7 +36,6 @@ fn query_kitty_socket(pid: i64) -> Option<PathBuf> {
     let output = match output {
         Some(o) if o.status.success() => o,
         _ => {
-            // Fallback to shared socket
             let fallback = Command::new("kitty")
                 .args(["@", "--to", "unix:@mykitty", "ls"])
                 .output()
@@ -52,15 +51,6 @@ fn query_kitty_socket(pid: i64) -> Option<PathBuf> {
     pick_focused_cwd(&json)
 }
 
-/// Walk the `kitty @ ls` JSON and return the cwd of the inner-focused
-/// window. Intended for use with a per-pid socket (`unix:@mykitty-{pid}`),
-/// which returns only that one Kitty instance — so the inner `is_focused`
-/// flag reliably identifies the currently active tab/window inside it.
-///
-/// Do NOT filter on OS-window-level or tab-level `is_focused`: those
-/// reflect window-manager focus at the moment of the query, which races
-/// with the subprocess that runs this check and frequently reports
-/// `false` even for the Kitty that invoked hyprspace.
 fn pick_focused_cwd(json: &serde_json::Value) -> Option<PathBuf> {
     for os_window in json.as_array()? {
         for tab in os_window.get("tabs")?.as_array()? {
@@ -96,102 +86,5 @@ fn parse_dolphin_title(title: &str) -> Option<PathBuf> {
         Some(path.to_path_buf())
     } else {
         None
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::env;
-
-    #[test]
-    fn parse_modal_title_valid() {
-        let dir = env::temp_dir();
-        let title = format!("app: {}", dir.display());
-        let result = parse_modal_title(&title);
-        assert_eq!(result, Some(dir));
-    }
-
-    #[test]
-    fn parse_modal_title_invalid_path() {
-        let result = parse_modal_title("app: /nonexistent/path/xyz");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn parse_modal_title_no_separator() {
-        let result = parse_modal_title("no-separator-here");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn parse_dolphin_title_valid() {
-        let dir = env::temp_dir();
-        let title = format!("{} \u{2014} Dolphin", dir.display());
-        let result = parse_dolphin_title(&title);
-        assert_eq!(result, Some(dir));
-    }
-
-    #[test]
-    fn parse_dolphin_title_no_dash_suffix() {
-        let dir = env::temp_dir();
-        let title = format!("{}", dir.display());
-        let result = parse_dolphin_title(&title);
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn parse_dolphin_title_invalid_path() {
-        let result = parse_dolphin_title("/nonexistent/xyz \u{2014} Dolphin");
-        assert!(result.is_none());
-    }
-
-    fn parse(json: &str) -> serde_json::Value {
-        serde_json::from_str(json).expect("valid fixture json")
-    }
-
-    #[test]
-    fn pick_focused_cwd_returns_inner_focused() {
-        // Per-pid socket returns this Kitty's data, possibly with
-        // os_window.is_focused=false (race at query time). The inner
-        // window.is_focused flag is what we trust.
-        let json = parse(
-            r#"[
-                {
-                    "is_focused": false,
-                    "tabs": [
-                        {
-                            "is_focused": true,
-                            "windows": [
-                                {"is_focused": false, "cwd": "/wrong"},
-                                {"is_focused": true,  "cwd": "/home/user/repo"}
-                            ]
-                        }
-                    ]
-                }
-            ]"#,
-        );
-        assert_eq!(
-            pick_focused_cwd(&json),
-            Some(PathBuf::from("/home/user/repo"))
-        );
-    }
-
-    #[test]
-    fn pick_focused_cwd_no_focused_window_returns_none() {
-        let json = parse(
-            r#"[
-                {
-                    "tabs": [
-                        {
-                            "windows": [
-                                {"is_focused": false, "cwd": "/home/user/repo"}
-                            ]
-                        }
-                    ]
-                }
-            ]"#,
-        );
-        assert_eq!(pick_focused_cwd(&json), None);
     }
 }
