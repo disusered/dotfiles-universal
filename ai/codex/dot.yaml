@@ -12,7 +12,6 @@ linux|darwin:
     deepseek.zsh: ~/.config/zsh/5006_codex_deepseek.zsh
     iteramind-gcloud.zsh: ~/.config/zsh/5009_codex_iteramind_gcloud.zsh
     config.toml: ~/.codex/config.toml
-    hooks.json: ~/.codex/hooks.json
     rules: ~/.codex/rules/
     mcp-servers/stitch/env.tpl: ~/.codex/mcp-servers/stitch/env.tpl
     mcp-servers/stitch/stitch-mcp-render-secrets: ~/.local/bin/stitch-mcp-render-secrets

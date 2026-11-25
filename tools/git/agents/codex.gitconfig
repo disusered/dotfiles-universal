@@ -1,7 +1,5 @@
 [include]
   path = ~/.gitconfig
-[core]
-  hooksPath = /home/carlos/.dotfiles/tools/git/agent-hooks
 [user]
   signingkey = ~/.ssh/agents/codex
 [gpg "ssh"]

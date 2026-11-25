@@ -1,12 +1,9 @@
 global:
   installs:
-    # No-op command; see ai/agent-instructions/dot.yaml for why it is needed.
     cmd: "true"
   links:
     fact-checker.md: ~/.claude/agents/fact-checker.md
-    monad-primitives.md: ~/.claude/agents/monad-primitives.md
     fact_checker.toml: ~/.codex/agents/fact_checker.toml
-    monad_primitives.toml: ~/.codex/agents/monad_primitives.toml
     knowledge_explorer.toml: ~/.codex/agents/knowledge_explorer.toml
     knowledge_curator.toml: ~/.codex/agents/knowledge_curator.toml
     journal_explorer.toml: ~/.codex/agents/journal_explorer.toml

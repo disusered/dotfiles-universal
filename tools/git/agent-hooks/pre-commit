@@ -1,2 +1,0 @@
-#!/bin/sh
-exec node "$HOME/.dotfiles/ai/guardrails/cats-guardrail.mjs" --git-hook pre-commit
