@@ -2,8 +2,16 @@ linux[whoami.distro^="Arch"]:
   installs:
     cmd: |
       set -euo pipefail
+      if ! mountpoint -q /data; then
+        echo 'Mount /data before installing rclone.' >&2
+        exit 1
+      fi
       sudo pacman -S --noconfirm --needed rclone fuse3
-      mkdir -p "$HOME/iCloud Drive"
+      mkdir -p "$HOME/iCloud Drive" "$HOME/Google Drive"
+      sudo install -d -m 0700 -o "$(id -un)" -g "$(id -gn)" /data/cache/rclone
+      ~/.dotfiles/tools/rclone/scripts/add-dolphin-place "$HOME/iCloud Drive" "iCloud Drive" "folder-cloud"
+      ~/.dotfiles/tools/rclone/scripts/add-dolphin-place "$HOME/Google Drive" "Google Drive" "folder-gdrive"
       systemctl --user daemon-reload
   links:
     systemd/rclone-icloud.service: ~/.config/systemd/user/rclone-icloud.service
+    systemd/rclone-gdrive.service: ~/.config/systemd/user/rclone-gdrive.service
