@@ -56,7 +56,9 @@ hl.config({
         focus_on_activate = true,
     },
     debug = { vfr = true },
-    render = { new_render_scheduling = true, direct_scanout = 2 },
+    -- cm_auto_hdr = 0: fullscreen HDR video otherwise forces a 10-bit HDR
+    -- modeset on DP-1 (long black screen, sometimes a 10-bit error).
+    render = { new_render_scheduling = true, direct_scanout = 2, cm_auto_hdr = 0 },
     input = {
         kb_layout = "us",
         kb_options = "compose:rctrl",
