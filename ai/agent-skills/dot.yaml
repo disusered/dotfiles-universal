@@ -1,4 +1,6 @@
 global:
+  installs:
+    cmd: mkdir -p ~/.agents/skills ~/.claude/skills
   links:
     slop-clean: ~/.agents/skills/slop-clean
     cfg-project-tasks: ~/.agents/skills/cfg-project-tasks
