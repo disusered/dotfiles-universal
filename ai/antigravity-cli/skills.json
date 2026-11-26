@@ -1,30 +1,4 @@
 {
-  "exclude": [
-    "ask-matt",
-    "code-review",
-    "codebase-design",
-    "diagnosing-bugs",
-    "doc-coauthoring",
-    "documentation-and-adrs",
-    "grill-with-docs",
-    "implement",
-    "implement-spec",
-    "improve-codebase-architecture",
-    "migrate-to-shoehorn",
-    "retro",
-    "scaffold-exercises",
-    "setup-matt-pocock-skills",
-    "setup-pre-commit",
-    "setup-ts-deep-modules",
-    "tdd",
-    "to-questionnaire",
-    "to-spec",
-    "to-tickets",
-    "triage",
-    "wayfinder",
-    "webapp-testing",
-    "writing-prs"
-  ],
   "entries": [
     {
       "path": "/home/carlos/.agents/skills"

@@ -23,6 +23,8 @@ Notify=healthy
 NoNewPrivileges=true
 
 [Service]
+MemoryHigh=1536M
+MemoryMax=2G
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=900

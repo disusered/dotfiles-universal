@@ -102,14 +102,19 @@ Once the user approves an item, reuse that approval for the unchanged action.
 - When `brain-portal` (`artifacts_publish`) is available and the task produces a
   structured plan (`plan`), grilling interview (`grilling`), session handoff
   (`handoff`), completed work delivery (`delivery`), architecture walkthrough
-  (`explainer`), or research/investigation report (`findings`), publish it directly
-  as a Decision 0117 Session Document Artifact without waiting to be asked. Reply
-  in chat with only the returned `terminalLine`, the Portal link
-  (`https://brain.disusered.com/artifacts/<slug>`), and 1–2 sentences of context —
-  never dump the full document in chat first or repeat its sections alongside the
-  artifact. When `verdictTaskId` is returned, wait via `artifacts_ask_result`,
-  tick live plan steps via `artifacts_state_patch` (`sessionDocument.steps.<id>`),
-  and answer open 0097 passage notes (`threads_read` / `threads_reply`).
+  (`explainer`), research/investigation report (`findings`), acceptance
+  walkthrough (`walkthrough`), component flow diagram (`flow`), or
+  infrastructure diagram (`architecture`), publish it directly as a Decision
+  0117 Session Document Artifact without waiting to be asked (in client
+  workspaces such as XBOL or Iteramind, publish Portal artifacts only when
+  requested or for a walkthrough/flow, and never mix personal Brain Portal tasks
+  into client replies). Reply in chat with only the returned `terminalLine`, the
+  Portal link (`https://brain.disusered.com/artifacts/<slug>`), and 1–2
+  sentences of context — never dump the full document in chat first or repeat
+  its sections alongside the artifact. When `verdictTaskId` is returned, wait
+  via `artifacts_ask_result`, tick live plan steps via `artifacts_state_patch`
+  (`sessionDocument.steps.<id>`), and answer open 0097 passage notes
+  (`threads_read` / `threads_reply`).
 - **Hard evidence on every delivery.** Listing file names, commit SHAs, test
   counts, or narrating "I did X" is testimony, never evidence. Never publish a
   `delivery` or `findings` artifact — or claim completion — without reproducible
