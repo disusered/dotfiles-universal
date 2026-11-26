@@ -68,41 +68,16 @@ Once the user approves an item, reuse that approval for the unchanged action.
   (checked directly against primary docs or runtime source — never stale notes
   or memory) or a **reproducible real-runtime measurement** recorded alongside
   the bound.
-- **TigerStyle (`TIGER_STYLE.md`; safety > performance > developer experience,
-  zero technical debt):**
-  - **Types and control flow:** Make invalid states unrepresentable; model each
-    lifecycle as one tagged union / enum whose variants carry only that phase's
-    data. Push `if`/`switch` decisions up to the parent and straight-line
-    `for`/batch loops down into pure helpers. Walk input-shaped data iteratively
-    with an explicit depth cap (no unbounded recursion). Bind upstream SDKs and
-    runtimes thinly rather than porting their behavior by hand.
-  - **Explicit limits:** Put a named upper bound (derived strictly from a
-    verified current platform/protocol ceiling, a real measurement, or explicit
-    user policy — never arbitrary or magic numbers) on every loop, queue,
-    buffer, payload, batch, retry, depth, and timeout.
-  - **Assertions and three-way failure split:** Assert internal preconditions,
-    postconditions, positive space, and negative space; pair assertions across
-    write/read and encode/decode boundaries, and split compound assertions. Keep
-    three failure classes strictly separate: (1) broken internal invariant ->
-    crash/throw immediately; (2) invalid untrusted external input (user, model,
-    guest, network, disk) -> typed error naming what failed (never assert on
-    untrusted input); (3) resource/bound exhaustion -> typed limit or
-    backpressure error. Handle every error; never hide any of the three behind
-    silent truncation, clamping, swallowed `catch` blocks, or fallback defaults.
-  - **Determinism:** Keep core state machines and domain logic pure over
-    injected clock, RNG/IDs, and storage/network interfaces — no raw wall-clock
-    (`Date.now`, `SystemTime::now`), unseeded randomness/UUIDs, ambient timers,
-    `process.env`, or nondeterministic iteration/SQL ordering reaching persisted
-    or wire state.
-  - **Mechanical sympathy and dependencies:** Sketch network, disk, memory, and
-    CPU bandwidth/latency upfront; batch work instead of reacting per event;
-    pass critical options explicitly at call sites rather than relying on
-    library defaults. Prefer the standard library and existing workspace
-    primitives over third-party packages; record any added dependency's
-    transitive footprint and bundle/build cost in the commit message.
-  - **Naming:** Whole words without cryptic abbreviations, exact domain nouns
-    and verbs, and units/qualifiers last in descending significance
-    (`latency_ms_max`, `bytes_read`).
+- **TigerStyle (`TIGER_STYLE.md`).** Follow sibling `TIGER_STYLE.md` for design
+  priorities (safety > performance > developer experience, zero technical debt),
+  types/state machines, explicit measured limits, paired positive/negative
+  assertions, the strict three-way failure split (internal invariant panic vs.
+  typed untrusted-input error vs. typed limit/backpressure error — never hidden
+  behind silent truncation, clamping, swallowed `catch`, or fallback defaults),
+  deterministic core logic, mechanical sympathy, thin upstream bindings, and
+  whole-word unit-last naming (`latency_ms_max`, `bytes_read`). Where upstream
+  TigerStyle differs, the zero-comments, zero-unit/E2E-test-suites, and
+  zero-arbitrary-caps rules above override it.
 - **Zero cargo-cult clutter.** Do not create unrequested repository `docs/`
   files, prose plans, status/results logs, changelogs, pre-commit test hooks, or
   cross-model review theater. Repository docs describe only what exists now and
@@ -316,18 +291,30 @@ skill; use `twg help describe '<command path>'` for uncertain syntax.
 
 ## Harness notes
 
-- Claude Code runs Claude Fable 5.2 (Claude Opus 5 / 5.5 in sessions that select it):
-  keep narration sparse, lead with the outcome, and match written deliverables to
-  what the task needs.
-- Codex runs GPT-6.2 Astra: it follows long instructions closely and tends to pause
-  for confirmation, so resolve skill conflicts in favor of the user's request and
-  keep working through long tasks without checking in.
-- Antigravity (`agy` and Antigravity 2.0) loads global instructions from
-  `~/.gemini/AGENTS.md`, global skills from `~/.gemini/config/skills.json`, and
-  global MCP servers from `~/.gemini/config/mcp_config.json`, while project-scoped
-  MCP servers live in `.agents/plugins/<name>/mcp_config.json`. When invoking
-  `claude -p` or `codex exec` for bounded cross-agent consults, redirect stdin from
-  `/dev/null` (`< /dev/null`) so non-interactive subprocesses do not hang.
+- **Claude Code (Opus 5.5 / Fable 5.2):** Treat requests as task contracts
+  (scope, evidence boundaries, definition of done, and explicit pause points).
+  Start at medium effort for routine work and raise effort only for deep
+  multi-file refactors; keep narration sparse without clipping technical
+  substance. Wrap untrusted pasted text or external payloads in delimited tags
+  when forwarding them into subprompts.
+- **Codex (GPT-6.2 Astra):** Astra is natively concise and follows long
+  instructions closely. Do not over-compress technical explanations, resolve
+  skill conflicts in favor of the user's request, and keep working through long
+  tasks without pausing for routine confirmation. Guard against blocker
+  omission: if a required file, dependency, credential, or tool is missing, stop
+  and report the exact blocker immediately rather than circumventing or silently
+  skipping it.
+- **Antigravity (`agy` and Antigravity 2.0; Gemini 4 Carbon / Neon):** Match
+  model and thinking effort to task depth — Carbon for deep architecture or
+  security reasoning, Neon for fast agentic coding and knowledge work. Use
+  native `/swarm`, `/boost`, `/plan`, `/btw`, `/grill-me`, and `/learn` instead
+  of custom wrapper orchestrators. Antigravity loads `~/.gemini/AGENTS.md`,
+  `~/.gemini/config/skills.json` (absolute paths only — `~` is not expanded),
+  `~/.gemini/config/mcp_config.json`, and project-scoped
+  `.agents/plugins/<name>/mcp_config.json` (keep heavy or domain-specific MCP
+  servers project-scoped, never global). When invoking `claude -p` or
+  `codex exec` for bounded cross-agent consults, redirect stdin from `/dev/null`
+  (`< /dev/null`) so non-interactive subprocesses do not hang.
 - Antigravity, Claude Code (`~/.claude.json`), and Codex (`~/.codex/config.toml`)
   connect to `brain-portal` over signed stdio (`apps/mcp/dist/bin.js` against
   `http://127.0.0.1:43110`), certifying an in-memory run key with

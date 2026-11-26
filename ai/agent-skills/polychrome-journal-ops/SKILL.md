@@ -79,7 +79,7 @@ expand this processing scope. Share only the entry excerpts and evidence needed
 for each authorized research task; preserve entry and revision attribution.
 
 Query the curated Polychrome corpus first, then attributed Marginalia, Karakeep,
-World sources, and optional read-only OpenViking recall. Delegate bounded,
+and World sources. Delegate bounded,
 independent research when useful. Partition every structured result by the
 exact selected entry ID and revision, then bind it to byte-exact anchors. Never
 attach one entry's proposal, uncertainty, or quote to another.
@@ -191,7 +191,7 @@ and decision history. Use `--supersede` only for an undecided stale-revision
 proposal; it creates no Connection. When the user explicitly names a replacement,
 add `--replacement-proposal <id>` to that supersede decision.
 
-Do not draft Red prose, publish, promote a Source, or write OpenViking memory
+Do not draft Red prose, publish, or promote a Source
 unless separately and explicitly requested.
 
 ## Finish
@@ -217,5 +217,5 @@ all remaining handoffs and its selection after reporting the outcome.
 
 Report the selection ID when selection was used; applied, failed, and
 not-attempted entry IDs and hashes; capture statuses; proposal IDs; validation
-actually run; stale results; unresolved prompts; and any OpenViking operation
+actually run; stale results; and unresolved prompts
 separately. Never present suggestions as the author's words or accepted knowledge.

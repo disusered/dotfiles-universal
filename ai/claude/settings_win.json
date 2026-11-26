@@ -1,13 +1,9 @@
 {
-  "outputStyle": "Plain English",
   "skillOverrides": {
-    "template": "off",
-    "frontend-design": "off",
     "ask-matt": "off",
     "code-review": "off",
     "codebase-design": "off",
     "diagnosing-bugs": "off",
-    "doc-coauthoring": "off",
     "documentation-and-adrs": "off",
     "grill-with-docs": "off",
     "implement": "off",
@@ -24,9 +20,7 @@
     "to-spec": "off",
     "to-tickets": "off",
     "triage": "off",
-    "wayfinder": "off",
-    "webapp-testing": "off",
-    "writing-prs": "off"
+    "wayfinder": "off"
   },
   "env": {
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"

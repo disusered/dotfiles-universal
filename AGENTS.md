@@ -55,7 +55,7 @@ Platform-specific configurations use conditional syntax:
 - **`/languages`** - Programming language toolchains (ruby, node, python, rust, go, dotnet, lua)
 - **`/lib`** - System libraries and dependencies (pipewire, qt, avahi, uwsm, xdg)
 - **`/arch`** - Arch Linux specific apps (keychron, emote, swappy, wlogout, wttrbar)
-- **`/ai`** - AI tool configurations (claude, codex, antigravity-cli, pi, openviking, brain-portal, xbol-knowledge)
+- **`/ai`** - AI tool configurations (claude, codex, antigravity-cli, pi, brain-portal, xbol-knowledge)
 - **`/packages`** - Package managers (scoop, homebrew, rancher)
 - **`/modules`** - Shared PowerShell functions
 

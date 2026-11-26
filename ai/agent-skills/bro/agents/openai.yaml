@@ -1,6 +1,0 @@
-interface:
-  display_name: "Bro"
-  short_description: "Rewrite the last message in plain language"
-  default_prompt: "Use $bro to restate your previous message clearly and concisely."
-policy:
-  allow_implicit_invocation: false

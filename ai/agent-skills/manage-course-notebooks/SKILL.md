@@ -16,8 +16,8 @@ secrets as separate concerns.
 3. Register one kernelspec per course environment, not per lesson.
 4. Default to one notebook per coding lesson while allowing a course to group
    or split notebooks when that is clearer.
-5. Inspect lesson imports or dependency metadata before adding a library. Ask
-   before adding a library that is neither present nor explicitly approved.
+5. Inspect lesson imports and dependency metadata before adding a library;
+   record any added dependency's purpose and footprint.
 
 Each notebook starts its own kernel process when opened independently even when
 multiple notebooks select the same kernelspec. Their in-memory state does not

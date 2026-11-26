@@ -50,7 +50,5 @@ Record an unresolved contradiction instead of picking the convenient side.
   check in that runbook afterwards. `docs/viz.html` is generated and ignored.
 - `.agents/okf.yaml` declares exactly one `xbol` Bundle. Run
   `pnpm install --frozen-lockfile`; the root scripts use the exact CLI pin.
-- OpenViking recall uses the `xbol` account (`~/.openviking/ovcli-xbol.conf`)
-  and stays contextual.
 - Do not add Polychrome stores, `polychromectl`, a custom general knowledge
   CLI, or an OKF MCP server other than `xbol-knowledge` to XBOL.

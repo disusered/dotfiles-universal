@@ -30,28 +30,12 @@ _iteramind_gcloud_codex_overrides() {
   )
 }
 
-if whence -w _openviking_codex_exec >/dev/null 2>&1; then
-  # The OpenViking wrapper defines codex() as `_openviking_codex_exec codex "$@"`.
-  functions -c _openviking_codex_exec _iteramind_gcloud_codex_exec_upstream
-  _openviking_codex_exec() {
-    local cmd="$1"
-    shift
-    if [ "$cmd" = codex ] && _iteramind_gcloud_codex_applies; then
-      local -a reply
-      _iteramind_gcloud_codex_overrides
-      _iteramind_gcloud_codex_exec_upstream "$cmd" "${reply[@]}" "$@"
-    else
-      _iteramind_gcloud_codex_exec_upstream "$cmd" "$@"
-    fi
-  }
-else
-  codex() {
-    if _iteramind_gcloud_codex_applies; then
-      local -a reply
-      _iteramind_gcloud_codex_overrides
-      command codex "${reply[@]}" "$@"
-    else
-      command codex "$@"
-    fi
-  }
-fi
+codex() {
+  if _iteramind_gcloud_codex_applies; then
+    local -a reply
+    _iteramind_gcloud_codex_overrides
+    command codex "${reply[@]}" "$@"
+  else
+    command codex "$@"
+  fi
+}

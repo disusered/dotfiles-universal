@@ -1,12 +1,11 @@
 # Desktop instructions and skills
 
 `instructions.md` is the maintained personal instruction text for Claude Desktop
-and web, tuned for Fable 5.1. Merge it with existing account preferences through
+and web, tuned for Opus 5.5 and Fable 5.2. Merge it with existing account preferences through
 Settings → Instructions for Claude. It is model-neutral where the account may
 use another model. Keep project-specific context in the appropriate project.
 
-Claude Code uses the shared global AGENTS source, Plain English output style,
-and Opus configuration instead. Its Fable advisor pattern is in `../ADVISOR.md`.
+Claude Code uses the shared global AGENTS source and Opus configuration instead.
 Editing dotfiles does not update Desktop account settings or uploaded skills.
 
 Build the direct skill-upload archives with:

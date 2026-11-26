@@ -4,7 +4,7 @@ approvals_reviewer = "auto_review"
 sandbox_mode = "workspace-write"
 commit_attribution = ""
 model = "gpt-6.2-astra"
-model_verbosity = "low"
+model_verbosity = "medium"
 model_reasoning_effort = "medium"
 plan_mode_reasoning_effort = "xhigh"
 service_tier = "default"
@@ -43,12 +43,6 @@ status_line = [
 status_line_use_colors = true
 session_picker_view = "dense"
 screen_reader_detection_done = true
-
-[tui.model_availability_nux]
-"gpt-5.5" = 4
-"gpt-5.6-sol" = 4
-gpt-6-astra = 4
-"gpt-6.1-sol" = 4
 
 [projects."/home/carlos/.dotfiles"]
 trust_level = "trusted"
@@ -131,9 +125,6 @@ trust_level = "trusted"
 [projects."/home/carlos/Documents/Work/XBOL/Estimates"]
 trust_level = "trusted"
 
-[projects."/home/carlos/.openviking/openviking-repo"]
-trust_level = "trusted"
-
 [projects."/home/carlos/Development/XBOL/xbol-api-client/Odasoft.XBOL.ClientAPI/Odasoft.XBOL.ClientAPI"]
 trust_level = "trusted"
 
@@ -167,37 +158,13 @@ trust_level = "trusted"
 [projects."/home/carlos/Development/ITERAMIND/projects/impactod4130"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Documents/Archive/Codex/2026-08-25/use-only-the-slack-connector-for"]
-trust_level = "trusted"
-
-[projects."/home/carlos/Documents/Archive/Codex/2026-08-27/atlassian-rovo-plugin-atlassian-rovo-openai"]
-trust_level = "trusted"
-
-[projects."/home/carlos/Documents/Archive/Codex/2026-08-27/realtime-voice-chat"]
-trust_level = "trusted"
-
 [projects."/home/carlos/Development/BRI"]
-trust_level = "trusted"
-
-[projects."/home/carlos/Documents/Archive/Codex/2026-08-28/linear-plugin-linear-openai-curated-remote"]
-trust_level = "trusted"
-
-[projects."/home/carlos/Documents/Archive/Codex/2026-08-28/google-drive-plugin-google-drive-openai"]
-trust_level = "trusted"
-
-[projects."/home/carlos/Documents/Archive/Codex/2026-08-28/create-a-scheduled-task-called-weekday"]
-trust_level = "trusted"
-
-[projects."/home/carlos/Documents/Archive/Codex/2026-08-28/reply-to-maya-s-message-on"]
 trust_level = "trusted"
 
 [projects."/home/carlos/Development/BRI/cosmiq"]
 trust_level = "trusted"
 
 [projects."/home/carlos/Development/ME/STUDY/sicp"]
-trust_level = "trusted"
-
-[projects."/home/carlos/Documents/Archive/Codex/2026-10-19/st"]
 trust_level = "trusted"
 
 [plugins."codex-security@openai-curated"]
@@ -302,11 +269,6 @@ enabled = false
 name = "writing-prs"
 enabled = false
 
-[marketplaces.openviking-plugins-local]
-last_updated = "2026-06-28T17:27:01Z"
-source_type = "local"
-source = "/home/carlos/.codex/openviking-plugins-local-marketplace"
-
 [marketplaces.openai-bundled]
 source_type = "local"
 source = "/home/carlos/.codex/.tmp/bundled-marketplaces/openai-bundled"
@@ -320,19 +282,6 @@ source_type = "local"
 source = "/home/carlos/Development/ME/herding-cats/workshop/spikes/delusional-skyrim-courier/integrations/codex"
 
 [hooks.state]
-
-[hooks.state."openviking-memory@openviking-plugins-local:hooks/hooks.json:pre_compact:0:0"]
-trusted_hash = "sha256:d3fc3fcf2f33e95a329f56092131b3cda841fde4f8c429ac11e22e5ab9749b00"
-enabled = true
-
-[hooks.state."openviking-memory@openviking-plugins-local:hooks/hooks.json:session_start:0:0"]
-trusted_hash = "sha256:4bf9b7b8262ee16fb1664918be57052c88c2cba8dda9acd395f11e6a4df22185"
-
-[hooks.state."openviking-memory@openviking-plugins-local:hooks/hooks.json:user_prompt_submit:0:0"]
-trusted_hash = "sha256:7817838b681108b8c301216f2fc536fe371a0ae1e5fe6e4959d5e678994a7a41"
-
-[hooks.state."openviking-memory@openviking-plugins-local:hooks/hooks.json:stop:0:0"]
-trusted_hash = "sha256:c730def8275e2e74d51898cb02c62be67f1905fa5cb8813883b41a39140c2c20"
 
 [hooks.state."skyrim-courier@personal:hooks/hooks.json:stop:0:0"]
 trusted_hash = "sha256:37246c58dda596dfef66427d1813722e04f53d3493c705b1a045c5c60db238e1"
@@ -356,50 +305,6 @@ url = "https://mcp.motion.dev"
 
 [mcp_servers.stitch]
 command = "/home/carlos/.local/bin/stitch-mcp-wrapper"
-
-[mcp_servers.blender]
-command = "/usr/bin/uvx"
-args = ["--python", "3.11", "blender-mcp==1.9.1"]
-startup_timeout_sec = 120.0
-
-[mcp_servers.blender.env]
-BLENDER_HOST = "localhost"
-BLENDER_PORT = "9876"
-DISABLE_TELEMETRY = "true"
-
-[mcp_servers.blender.tools.execute_blender_code]
-approval_mode = "approve"
-
-[mcp_servers.blender.tools.get_hunyuan3d_status]
-approval_mode = "approve"
-
-[mcp_servers.blender.tools.get_hyper3d_status]
-approval_mode = "approve"
-
-[mcp_servers.blender.tools.get_scene_info]
-approval_mode = "approve"
-
-[mcp_servers.blender.tools.get_viewport_screenshot]
-approval_mode = "approve"
-
-[mcp_servers.rea]
-command = "npx"
-args = ["-y", "rea-agents@3.2.1", "mcp"]
-startup_timeout_sec = 30.0
-
-[mcp_servers.rea.env]
-GHIDRA_INSTALL_DIR = "/home/carlos/.local/opt/ghidra_12.1.4_PUBLIC"
-JAVA_HOME = "/home/carlos/.sdkman/candidates/java/21.0.12+1.1-tem"
-PATH = "/usr/bin:/bin"
-
-[mcp_servers.flow]
-command = "/usr/bin/node"
-args = ["/home/carlos/.local/share/flow-mcp/dist/index.js"]
-startup_timeout_sec = 30.0
-
-[mcp_servers.flow.env]
-FLOW_MCP_CDP_TARGET = "chrome"
-FLOW_MCP_CHROME = "/usr/bin/google-chrome-stable"
 
 [mcp_servers.node_repl]
 args = []
@@ -506,36 +411,6 @@ global = "fileManager"
 [memories]
 generate_memories = false
 use_memories = false
-
-[notice.model_migrations]
-"gpt-5.4-mini" = "gpt-5.6-luna"
-
-[plugins."openviking-memory@openviking-plugins-local"]
-enabled = true
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.search]
-approval_mode = "approve"
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.grep]
-approval_mode = "approve"
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.read]
-approval_mode = "approve"
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.health]
-approval_mode = "approve"
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.remember]
-approval_mode = "approve"
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.glob]
-approval_mode = "approve"
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.find]
-approval_mode = "approve"
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.list]
-approval_mode = "approve"
 
 [plugins."codex-app-tools@openai-bundled"]
 enabled = true

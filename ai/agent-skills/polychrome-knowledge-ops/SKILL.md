@@ -35,8 +35,6 @@ connector, whose `okf_v1_*` tools serve `polychrome` and nothing else. Follow
   through the extension, share or upload workflow, or CLI work documented in
   `~/.dotfiles/tools/karakeep/AGENT-USAGE.md`; capture does not promote a Source
   or Connection into the Bundle.
-- OpenViking recall uses the `local-dev` account (`~/.openviking/ovcli.conf`)
-  and stays contextual.
 - Keep the repository-root `brain -> polychrome` compatibility symlink and the
   installed `brainctl` until the Portal cutover is separately authorized.
 

@@ -1,15 +1,7 @@
 global:
-  installs:
-    cmd: command -v cocoindex &>/dev/null || uv tool install "cocoindex>=1,<2"
-    depends:
-      - /languages/python/uv
   links:
-    git-commit: ~/.agents/skills/git-commit
     slop-clean: ~/.agents/skills/slop-clean
     cfg-project-tasks: ~/.agents/skills/cfg-project-tasks
-    bro:
-      - ~/.agents/skills/bro
-      - ~/.claude/skills/bro
     manage-course-notebooks:
       - ~/.agents/skills/manage-course-notebooks
       - ~/.claude/skills/manage-course-notebooks
@@ -18,9 +10,6 @@ global:
       - ~/.agents/skills/okf-toolkit-maintenance
       - ~/.claude/skills/okf-toolkit-maintenance
     okf-shared-bundle: ~/.agents/skills/okf-shared-bundle
-    openviking-profiles:
-      - ~/.agents/skills/openviking-profiles
-      - ~/.claude/skills/openviking-profiles
     polychrome-journal-ops: ~/.agents/skills/polychrome-journal-ops
     polychrome-knowledge-ops: ~/.agents/skills/polychrome-knowledge-ops
     karakeep-polychrome: ~/.agents/skills/karakeep-polychrome
@@ -36,24 +25,13 @@ global:
     transcribe-recording:
       - ~/.agents/skills/transcribe-recording
       - ~/.claude/skills/transcribe-recording
-    work-dag:
-      - ~/.agents/skills/work-dag
-      - ~/.claude/skills/work-dag
-    git-commit/commands/git-commit.md:
-      - ~/.claude/commands/git-commit.md
     slop-clean/commands/slop-clean.md:
       - ~/.claude/commands/slop-clean.md
 linux:
   links:
-    cocoindex:
-      - ~/Development/XBOL/.agents/skills/cocoindex
-      - ~/Development/XBOL/.claude/skills/cocoindex
-      - ~/Development/ME/herding-cats/.agents/skills/cocoindex
-      - ~/Development/ME/herding-cats/.claude/skills/cocoindex
     ynab-routine-reconciliation:
       - ~/Development/ME/herding-cats/.agents/skills/ynab-routine-reconciliation
       - ~/Development/ME/herding-cats/.claude/skills/ynab-routine-reconciliation
     xbol-sync-repos:
       - ~/Development/XBOL/.agents/skills/xbol-sync-repos
       - ~/Development/XBOL/.claude/skills/xbol-sync-repos
-      - ~/.codex/skills/xbol-sync-repos

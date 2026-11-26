@@ -1,6 +1,6 @@
 # CLIProxyAPI
 
-This Arch Linux module runs [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) as a local, authenticated bridge for OAuth-backed models. It adds a separate `claudex` command for Claude Code with GPT-5.6 Sol while leaving the normal `claude` command and its existing OpenViking wrapper unchanged.
+This Arch Linux module runs [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) as a local, authenticated bridge for OAuth-backed models. It adds a separate `claudex` command for Claude Code with GPT-5.6 Sol while leaving the normal `claude` command unchanged.
 
 ## Install
 

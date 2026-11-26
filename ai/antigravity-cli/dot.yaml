@@ -22,7 +22,7 @@ linux|darwin:
       tmp_mcp="$(mktemp)"
       /usr/bin/jq '
         .mcpServers = ((.mcpServers // {})
-          | del(.StitchMCP, ."iteramind-knowledge", ."okf-shared", ."xbol-knowledge", ."gemini-mcp")
+          | del(.StitchMCP, ."iteramind-knowledge", ."okf-shared", ."xbol-knowledge", ."gemini-mcp", ."work-dag", .blender, .rea, .flow)
           + {
             "brain-portal": {
               "command": "node",
@@ -53,42 +53,6 @@ linux|darwin:
               "env": {
                 "MONAD_MCP_URL": "https://monad.disusered.com/api/v1/mcp",
                 "MONAD_SIGNING_KEY_PATH": ($ENV.HOME + "/.ssh/agents/antigravity")
-              }
-            },
-            "motion": {
-              "url": "https://mcp.motion.dev"
-            },
-            "stitch": {
-              "command": ($ENV.HOME + "/.local/bin/stitch-mcp-wrapper"),
-              "args": []
-            },
-            "blender": {
-              "command": "/usr/bin/uvx",
-              "args": ["--python", "3.11", "blender-mcp==1.9.1"],
-              "env": {
-                "DISABLE_TELEMETRY": "true",
-                "BLENDER_HOST": "localhost",
-                "BLENDER_PORT": "9876"
-              }
-            },
-            "rea": {
-              "command": "npx",
-              "args": ["-y", "rea-agents@3.2.1", "mcp"],
-              "env": {
-                "GHIDRA_INSTALL_DIR": "/opt/ghidra",
-                "JAVA_HOME": "/usr/lib/jvm/java-21-openjdk"
-              }
-            },
-            "work-dag": {
-              "command": "python3",
-              "args": [($ENV.HOME + "/.dotfiles/ai/agent-skills/work-dag/scripts/mcp_server.py")]
-            },
-            "flow": {
-              "command": "/usr/bin/node",
-              "args": [($ENV.HOME + "/.local/share/flow-mcp/dist/index.js")],
-              "env": {
-                "FLOW_MCP_CHROME": "/usr/bin/google-chrome-stable",
-                "FLOW_MCP_CDP_TARGET": "chrome"
               }
             }
           }

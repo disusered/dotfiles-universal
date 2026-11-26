@@ -8,7 +8,6 @@ global:
       - /tools/hyprspace
   links:
     skills: ~/.claude/skills/
-    output-styles: ~/.claude/output-styles/
 linux|darwin:
   installs:
     cmd: |
@@ -19,7 +18,9 @@ linux|darwin:
       fi
       tmp_claude="$(mktemp)"
       /usr/bin/jq '
-        .mcpServers = ((.mcpServers // {}) + {
+        .mcpServers = ((.mcpServers // {})
+          | del(.blender, .rea, .flow)
+          + {
           "brain-portal": {
             "type": "stdio",
             "command": "node",

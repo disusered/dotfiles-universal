@@ -13,9 +13,9 @@ Strip AI-generated slop, comments, unit-test scaffolding, and TigerStyle violati
 2. Read the surrounding code and any upstream SDK/runtime modules before editing so bindings stay thin and local conventions hold.
 3. Strip slop introduced in the target scope:
    - **All code comments, doc comments, and JSDoc** (keep only required compiler or runtime directives such as shebangs or `"use client"`).
-   - **All agent-written unit tests, mock harnesses, snapshot mirrors, and test-only scaffolding** (retaining only seeded Deterministic Simulation Tests, mutation canaries, and real runtime E2E suites).
+   - **All agent-written unit tests, mock harnesses, snapshot mirrors, and test-only scaffolding** (retaining only seeded Deterministic Simulation Tests and mutation canaries).
    - **Silent truncation, clamping, fallback defaults, or swallowed `catch` blocks** that hide broken invariants, invalid external inputs, or resource-bound errors.
    - **Casts to `any`**, `as unknown as`, or type escapes used to dodge real state-machine or schema types.
    - **Magic numbers**, abbreviated identifiers, bespoke ports that copy upstream SDK behavior by hand, or unrequested `docs/` prose and status files.
-4. Run typecheck, build, simulator/canary sweeps, and real E2E checks relevant to the touched files.
+4. Run typecheck, build, simulator/canary sweeps, and live real-runtime checks relevant to the touched files.
 5. Report the cleanup concisely with the exact commands run and raw observed outputs.

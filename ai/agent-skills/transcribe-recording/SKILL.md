@@ -77,7 +77,7 @@ not open. Follow-up work is in the Portal Notebook "Meeting transcripts & People
    ```sh
    pnpm portalctl transcript import-colab --zip <zip> \
      --audio ~/Recordings/Meetings/<id>/meeting.flac \
-     --slug <kebab-slug> --title "<title>" --recording-id <id> --actor claude
+     --slug <kebab-slug> --title "<title>" --recording-id <id> --actor <harness>
    ```
 
    `--source-audio` is only needed when the transcribed file differs from the

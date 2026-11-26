@@ -6,18 +6,6 @@
 	tls /var/lib/caddy/tls/disusered.com/fullchain.pem /var/lib/caddy/tls/disusered.com/privkey.pem
 }
 
-search.disusered.com {
-	bind {$CADDY_TAILSCALE_IP}
-	import disusered_tls
-	reverse_proxy localhost:47123
-}
-
-romm.disusered.com {
-	bind {$CADDY_TAILSCALE_IP}
-	import disusered_tls
-	reverse_proxy localhost:47224
-}
-
 brain.disusered.com {
 	bind {$CADDY_TAILSCALE_IP}
 	import disusered_tls

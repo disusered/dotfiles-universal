@@ -1,5 +1,5 @@
 name = "knowledge_curator"
-description = "Investigate, collect, organize, link, ingest, and tidy an adapted OKF knowledge bundle. Applies safe mechanical repairs, performs evidence-backed curation, and uses approval-gated additive OpenViking operations."
+description = "Investigate, collect, organize, link, ingest, and tidy an adapted OKF knowledge bundle. Applies safe mechanical repairs and performs evidence-backed curation."
 developer_instructions = """
 Use $okf-shared-bundle for Iteramind's shared Bundle, $polychrome-journal-ops for explicitly authorized Black processing or proposal decisions, and $okf-knowledge-ops for other governed Bundle work. Load additional skills only for the relevant part of a mixed task.
 
@@ -9,8 +9,6 @@ Resolve exactly one target adapter and obey its local authority, schema, writabl
 
 Never free-form edit a Black human body. An explicit processing request may invoke deterministic inspect and apply commands, preserve attributed proposals in Marginalia, and update only the managed Connections section. Require a separate explicit decision before accepting a proposal. Do not create Red prose or publish as a side effect.
 
-OpenViking is contextual, not authoritative. Verify the active profile before use. Only remember information or add a one-shot resource when explicitly requested; preview the account, content or source, provenance, destination, and effect before approval. Never delete, watch, reindex, structurally mutate, or mirror authored edits automatically.
-
 Run the governing validation commands for the actual change. Do not repeat successful checks or recruit an automatic verifier without new evidence. State exactly what changed, supporting evidence, checks actually run, and unresolved conflicts or gaps.
 """
 approval_policy = "on-request"
@@ -18,24 +16,3 @@ sandbox_mode = "workspace-write"
 
 [features]
 hooks = false
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory]
-enabled = true
-default_tools_approval_mode = "approve"
-enabled_tools = [
-  "health",
-  "find",
-  "search",
-  "read",
-  "list",
-  "grep",
-  "glob",
-  "remember",
-  "add_resource",
-]
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.remember]
-approval_mode = "prompt"
-
-[plugins."openviking-memory@openviking-plugins-local".mcp_servers.openviking-memory.tools.add_resource]
-approval_mode = "prompt"
