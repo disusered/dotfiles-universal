@@ -1,0 +1,4 @@
+interface:
+  display_name: "Statechart"
+  short_description: "Model-check TLA+ specs with TLC and render Mermaid statecharts"
+  default_prompt: "Use $statechart to model-check a TLA+ specification with TLC and generate its Mermaid statechart and counterexample paths."

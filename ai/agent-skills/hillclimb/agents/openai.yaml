@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hillclimb"
+  short_description: "Iterative single-hypothesis keep-or-revert optimization loop"
+  default_prompt: "Use $hillclimb to iteratively optimize a measured target over a frozen benchmark harness."

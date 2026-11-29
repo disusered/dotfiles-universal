@@ -1,0 +1,4 @@
+interface:
+  display_name: "Formal Verification"
+  short_description: "Prove concurrency and state-machine invariants or resync drifted models"
+  default_prompt: "Use $formal-verification to verify a critical invariant with TLA+/TLC or DST and prove its mutation canary."

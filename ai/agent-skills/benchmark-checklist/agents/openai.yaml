@@ -1,0 +1,4 @@
+interface:
+  display_name: "Benchmark Checklist"
+  short_description: "Vet performance numbers across 7 empirical gates before reporting"
+  default_prompt: "Use $benchmark-checklist to audit a benchmark harness and verify a performance measurement before reporting it."

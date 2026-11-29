@@ -1,0 +1,4 @@
+interface:
+  display_name: "Correct"
+  short_description: "Eliminate recurring agent mistakes via architecture, types, and checks"
+  default_prompt: "Use $correct to mine repeated agent mistakes and enforce fixes structurally in code and types."

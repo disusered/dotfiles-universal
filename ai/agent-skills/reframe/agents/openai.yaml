@@ -1,0 +1,4 @@
+interface:
+  display_name: "Reframe"
+  short_description: "Map a fuzzy problem onto exact domain vocabulary and neighboring prior art"
+  default_prompt: "Use $reframe to map what I'm building onto exact systems vocabulary, verified prior art, and neighboring fields."

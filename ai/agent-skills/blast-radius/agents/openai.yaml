@@ -1,0 +1,4 @@
+interface:
+  display_name: "Blast Radius"
+  short_description: "Find non-obvious breakage beyond a diff and prove its core safety fact"
+  default_prompt: "Use $blast-radius to audit what this diff could break downstream and prove its core safety assumption."

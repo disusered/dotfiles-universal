@@ -27,6 +27,33 @@ global:
     transcribe-recording:
       - ~/.agents/skills/transcribe-recording
       - ~/.claude/skills/transcribe-recording
+    statechart:
+      - ~/.agents/skills/statechart
+      - ~/.claude/skills/statechart
+    formal-verification:
+      - ~/.agents/skills/formal-verification
+      - ~/.claude/skills/formal-verification
+    benchmark-checklist:
+      - ~/.agents/skills/benchmark-checklist
+      - ~/.claude/skills/benchmark-checklist
+    hillclimb:
+      - ~/.agents/skills/hillclimb
+      - ~/.claude/skills/hillclimb
+    correct:
+      - ~/.agents/skills/correct
+      - ~/.claude/skills/correct
+    blast-radius:
+      - ~/.agents/skills/blast-radius
+      - ~/.claude/skills/blast-radius
+    why:
+      - ~/.agents/skills/why
+      - ~/.claude/skills/why
+    reframe:
+      - ~/.agents/skills/reframe
+      - ~/.claude/skills/reframe
+    sharpen:
+      - ~/.agents/skills/sharpen
+      - ~/.claude/skills/sharpen
     slop-clean/commands/slop-clean.md:
       - ~/.claude/commands/slop-clean.md
 linux:
