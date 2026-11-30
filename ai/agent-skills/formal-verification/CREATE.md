@@ -6,7 +6,7 @@
 2. **Build the model or verifier against real symbols.**
    - Map every state variable, guard, and atomic transition directly to exact repository files and functions.
    - State the invariant and the user-visible harm of breaking it in one plain sentence each.
-   - Keep runs fast enough (`seconds`, single command, pinned tool version) to run on every relevant change. When using TLA+/TLC, invoke `statechart` so invariant violations produce shortest-path traces and Mermaid statecharts.
+   - Keep runs fast enough (`seconds`, single command, pinned tool version) to run on every relevant change. Use Stateright (Rust native binary or `elecnix/stateright` JSON CLI) + seeded DST for Rust stateful protocols, or `statechart` when checking TLA+/TLC specs so invariant violations produce shortest-path counterexamples.
 3. **Evaluate current behavior.**
    - If the check fails on `HEAD`, replay each counterexample step against the real code to rule out modeling bugs; keep confirmed code defects as reported findings without weakening the property.
 4. **Prove sensitivity with a mutation canary.**

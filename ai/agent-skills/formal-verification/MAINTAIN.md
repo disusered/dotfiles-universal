@@ -1,6 +1,6 @@
 # Maintain Formal Verification
 
-When covered code changes across merges or refactors without rechecking its formal model, a stale green run is dangerous: it proves a property of code that no longer exists. Edit only verification files (`*.tla`, `*.cfg`, harnesses, and the verify skill) unless explicitly asked to fix product code.
+When covered code changes across merges or refactors without rechecking its formal model, a stale green run is dangerous: it proves a property of code that no longer exists. Edit only verification files (`*stateright*.rs`, `*sim*.rs`, `*.tla`, `*.cfg`, harnesses, and the verify skill) unless explicitly asked to fix product code.
 
 ## Outcomes
 

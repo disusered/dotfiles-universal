@@ -1,6 +1,6 @@
 ---
 name: formal-verification
-description: Create or maintain formal verification and exhaustive invariant checks for high-consequence code — concurrency, retries, leases, state machines, protocol folds, parsers, and unsafe paths — using TLA+/TLC (statechart), seeded DST with mutation canaries, or code-level SMT/model checkers, and resync existing verifications after code drift.
+description: Create or maintain formal verification and exhaustive invariant checks for high-consequence code — concurrency, retries, leases, state machines, protocol folds, parsers, and unsafe paths — using Stateright (Rust native / JSON model), TLA+/TLC (statechart), seeded DST with mutation canaries, or code-level SMT/model checkers, and resync existing verifications after code drift.
 ---
 
 # Formal Verification
@@ -15,7 +15,7 @@ Check every reachable interleaving or bounded input space where a broken invaria
 ## Non-negotiable rules (both branches)
 
 1. **Let the property choose the verifier.**
-   - *Ordering, concurrency, leases, retries, distributed protocols, lifecycle transitions* -> TLA+/TLC rendered through the `statechart` skill, paired with a seeded Deterministic Simulation Test (DST) over injected clocks, faults, and single-threaded ticks where stateful runtime code exists.
+   - *Rust protocols, CRDTs, actor/mandate state machines, retries, leases, lifecycle transitions* -> Prefer **Stateright (`stateright` Rust native or `elecnix/stateright` JSON model)** with zero JVM/TLC dependency whenever the protocol or state machine is Rust-native (or projects cleanly via JSON), paired with a seeded **Deterministic Simulation Test (DST)** over injected clocks, faults, and single-threaded ticks. Use TLA+/TLC rendered through the `statechart` skill when authoring standalone TLA+ specs or Mermaid counterexample statecharts.
    - *Memory safety, arithmetic bounds, bit-packing, parser or data-structure invariants* -> code-level verifier (Kani, Z3/SMT, CBMC) or bounded exhaustive generator against the real implementation — never mock harnesses or example-only unit tests.
 2. **True to the code.** Every action, guard, and variable in a model maps 1:1 to a named file and symbol in the repository. An indivisible step in the model must be indivisible in the real code.
 3. **Mutation canary required.** A check that has never failed proves nothing. Introduce a deliberate defect in the guarded code or model transition, confirm the check goes **red** for the exact expected reason, and restore the clean state before finishing.
