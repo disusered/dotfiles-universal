@@ -10,13 +10,7 @@ linux[whoami.distro^="Arch"]:
         printf '{}\n' > "$mcp_cfg"
       fi
       tmp_mcp="$(mktemp)"
-      /usr/bin/jq '
-        .mcpServers = ((.mcpServers // {}) + {
-          "monad": {
-            "serverUrl": "https://monad-mcp.disusered.com/mcp"
-          }
-        })
-      ' "$mcp_cfg" > "$tmp_mcp"
+      /usr/bin/jq '.mcpServers = ((.mcpServers // {}) | del(.monad))' "$mcp_cfg" > "$tmp_mcp"
       mv "$tmp_mcp" "$mcp_cfg"
     depends:
       - /tools/yay

@@ -19,20 +19,7 @@ linux:
       pi_mcp="$HOME/.pi/agent/mcp.json"
       if [ -f "$pi_mcp" ]; then
         tmp_pi_mcp="$(mktemp)"
-        /usr/bin/jq '
-          .mcpServers.monad = {
-            "command": "node",
-            "args": [
-              ($ENV.HOME + "/Development/ME/herding-cats/projects/monad/scripts/mcp/monad-mcp.mjs"),
-              "--harness",
-              "pi"
-            ],
-            "env": {
-              "MONAD_MCP_URL": "https://monad.disusered.com/api/v1/mcp",
-              "MONAD_SIGNING_KEY_PATH": ($ENV.HOME + "/.ssh/agents/pi")
-            }
-          }
-        ' "$pi_mcp" > "$tmp_pi_mcp"
+        /usr/bin/jq 'del(.mcpServers.monad)' "$pi_mcp" > "$tmp_pi_mcp"
         mv "$tmp_pi_mcp" "$pi_mcp"
       fi
       pi --version

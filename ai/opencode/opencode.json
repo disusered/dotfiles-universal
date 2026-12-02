@@ -555,11 +555,6 @@
       "type": "remote",
       "url": "https://mcp.neon.tech/mcp",
       "enabled": true
-    },
-    "monad": {
-      "type": "remote",
-      "url": "https://monad-mcp.disusered.com/mcp",
-      "enabled": true
     }
   }
 }

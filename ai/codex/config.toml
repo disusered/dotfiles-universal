@@ -244,15 +244,6 @@ url = "https://okf.iteramind.dev/mcp"
 [mcp_servers.twenty]
 url = "https://crm.setec.one/mcp"
 
-[mcp_servers.monad]
-command = "node"
-args = ["/home/carlos/Development/ME/herding-cats/projects/monad/scripts/mcp/monad-mcp.mjs", "--harness", "codex"]
-startup_timeout_sec = 30.0
-
-[mcp_servers.monad.env]
-MONAD_MCP_URL = "https://monad.disusered.com/api/v1/mcp"
-MONAD_SIGNING_KEY_PATH = "/home/carlos/.ssh/agents/codex"
-
 [apps.connector_76869538009648d5b282a4bb21c3d157.tools."github.create_pull_request"]
 approval_mode = "approve"
 

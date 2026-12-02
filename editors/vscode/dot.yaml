@@ -27,14 +27,7 @@ linux[whoami.distro^="Arch"]:
         printf '{}\n' > "$vscode_mcp"
       fi
       tmp_mcp="$(mktemp)"
-      /usr/bin/jq '
-        .servers = ((.servers // {}) + {
-          "monad": {
-            "type": "http",
-            "url": "https://monad-mcp.disusered.com/mcp"
-          }
-        })
-      ' "$vscode_mcp" > "$tmp_mcp"
+      /usr/bin/jq '.servers = ((.servers // {}) | del(.monad))' "$vscode_mcp" > "$tmp_mcp"
       mv "$tmp_mcp" "$vscode_mcp"
   links:
     settings.json: ~/.config/Code/User/settings.json

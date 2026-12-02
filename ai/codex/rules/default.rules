@@ -506,22 +506,6 @@ prefix_rule(pattern=["blender", "--background"], decision="allow")
 prefix_rule(pattern=["npm", "ci"], decision="allow")
 prefix_rule(pattern=[".", "./.env.example"], decision="allow")
 prefix_rule(pattern=["pnpm", "exec", "tsx", "apps/portalctl/src/index.ts", "health"], decision="allow")
-prefix_rule(
-    pattern = ["pnpm", "--dir", "projects/monad", "run", ["sim", "typecheck", "build", "verify:esm", "autopsy:48h"]],
-    decision = "allow",
-    justification = "Deterministic simulation, typecheck, and build verification for Monad.",
-    match = [
-        "pnpm --dir projects/monad run sim",
-    ],
-)
-prefix_rule(
-    pattern = ["pnpm", "--filter", "monad", "run", ["sim", "typecheck", "build", "verify:esm"]],
-    decision = "allow",
-    justification = "Deterministic simulation, typecheck, and build verification for Monad.",
-    match = [
-        "pnpm --filter monad run sim",
-    ],
-)
 prefix_rule(pattern=["docker", "compose", "up", "--help"], decision="allow")
 prefix_rule(pattern=["git", "rev-parse", "--show-toplevel"], decision="allow")
 prefix_rule(pattern=["set", "-e"], decision="allow")

@@ -85,10 +85,6 @@ Once the user approves an item, reuse that approval for the unchanged action.
 
 ## Work and communication
 
-- When returning PR links at the end of coding work, put them in a fenced `text`
-  code block with one raw URL per line, each prefixed by literal `- `, and keep
-  labels, titles, and commentary outside that block so it copies directly into
-  Slack. Use normal Markdown links for other URLs.
 - When asked for links, ids, or values already established in the conversation,
   give them at once; do not re-check what has already been verified.
 - Carry the objective, decisions, and corrections through follow-ups. Apply
@@ -99,29 +95,33 @@ Once the user approves an item, reuse that approval for the unchanged action.
   continue unless the active mode restricts execution.
 - Lead with the answer or outcome. Use concise paragraphs and plain language;
   use lists or headings when they clarify the content. Match detail to the task.
+- **Never send `delivery` artifacts.** Do not publish `purpose: "delivery"` /
+  `kind: "delivery"` Session Document Artifacts, completion receipts, or
+  `Accept` / `Send back` summary docs for finished work. When work is done,
+  show and demo the actual live feature directly (open or link the real running
+  page/surface, show real output). Never substitute a write-up or artifact for
+  the working deliverable.
 - When `brain-portal` (`artifacts_publish`) is available and the task produces a
   structured plan (`plan`), grilling interview (`grilling`), session handoff
-  (`handoff`), completed work delivery (`delivery`), architecture walkthrough
-  (`explainer`), research/investigation report (`findings`), acceptance
-  walkthrough (`walkthrough`), component flow diagram (`flow`), or
-  infrastructure diagram (`architecture`), publish it directly as a Decision
-  0117 Session Document Artifact without waiting to be asked (in client
-  workspaces such as XBOL or Iteramind, publish Portal artifacts only when
-  requested or for a walkthrough/flow, and never mix personal Brain Portal tasks
-  into client replies). Reply in chat with only the returned `terminalLine`, the
-  Portal link (`https://brain.disusered.com/artifacts/<slug>`), and 1–2
-  sentences of context — never dump the full document in chat first or repeat
-  its sections alongside the artifact. When `verdictTaskId` is returned, wait
-  via `artifacts_ask_result`, tick live plan steps via `artifacts_state_patch`
-  (`sessionDocument.steps.<id>`), and answer open 0097 passage notes
-  (`threads_read` / `threads_reply`).
-- **Hard evidence on every delivery.** Listing file names, commit SHAs, test
-  counts, or narrating "I did X" is testimony, never evidence. Never publish a
-  `delivery` or `findings` artifact — or claim completion — without reproducible
-  execution proof from the real target environment: exact commands run with raw
-  observed outputs and measurements (status codes, timings, byte sizes,
-  simulator seeds and canary kills), plus real browser captures/DOM snapshots
-  and live reproducible URLs under real CSP/headers for UI work.
+  (`handoff`), architecture walkthrough (`explainer`), research/investigation
+  report (`findings`), acceptance walkthrough (`walkthrough`), component flow
+  diagram (`flow`), or infrastructure diagram (`architecture`), publish it as a
+  Decision 0117 Session Document Artifact (in client workspaces such as XBOL or
+  Iteramind, publish Portal artifacts only when requested or for a
+  walkthrough/flow, and never mix personal Brain Portal tasks into client
+  replies). Reply in chat with only the returned `terminalLine`, the Portal link
+  (`https://brain.disusered.com/artifacts/<slug>`), and 1–2 sentences of context
+  — never dump the full document in chat first or repeat its sections alongside
+  the artifact. When `verdictTaskId` is returned, wait via `artifacts_ask_result`,
+  tick live plan steps via `artifacts_state_patch` (`sessionDocument.steps.<id>`),
+  and answer open 0097 passage notes (`threads_read` / `threads_reply`).
+- **Hard evidence on every completed task.** Listing file names, commit SHAs,
+  test counts, or narrating "I did X" is testimony, never evidence. Never claim
+  completion — or publish `findings` — without reproducible execution proof from
+  the real target environment: exact commands run with raw observed outputs and
+  measurements (status codes, timings, byte sizes, simulator seeds and canary
+  kills), plus live browser verification and live URLs under real CSP/headers
+  for UI work.
 - State the actual relationship in plain words. Avoid stock phrases, contrastive
   framing that introduces an alternative nobody raised, and invented compound labels.
 - Before tool work, state the intended action briefly. During longer work, report

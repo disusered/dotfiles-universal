@@ -10,18 +10,7 @@ linux[whoami.distro^="Arch"]:
         printf '{}\n' > "$claude_desktop_cfg"
       fi
       tmp_cfg="$(mktemp)"
-      /usr/bin/jq '
-        .mcpServers = ((.mcpServers // {}) + {
-          "monad": {
-            "command": "npx",
-            "args": [
-              "-y",
-              "mcp-remote",
-              "https://monad-mcp.disusered.com/mcp"
-            ]
-          }
-        })
-      ' "$claude_desktop_cfg" > "$tmp_cfg"
+      /usr/bin/jq '.mcpServers = ((.mcpServers // {}) | del(.monad))' "$claude_desktop_cfg" > "$tmp_cfg"
       chmod 600 "$tmp_cfg"
       mv "$tmp_cfg" "$claude_desktop_cfg"
     depends:

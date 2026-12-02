@@ -54,24 +54,7 @@
       "Bash(ast-grep:*)",
       "Bash(docker compose logs:*)",
       "Bash(sqlite3 -readonly *)",
-      "mcp__monad__canvas_inspect",
-      "mcp__monad__canvas_save",
-      "mcp__monad__projection_view",
-      "mcp__monad__projection_list",
-      "mcp__monad__design_system_list",
-      "mcp__monad__design_system_inspect",
-      "mcp__monad__design_system_save",
-      "mcp__monad__design_system_bind",
-      "mcp__monad__data_query",
-      "mcp__monad__data_query_batch",
-      "mcp__monad__spaces_list",
-      "mcp__monad__capability_render",
-      "mcp__monad__board_post",
-      "mcp__monad__board_tail",
-      "mcp__monad__board_claim",
-      "mcp__monad__board_wait",
-      "Bash(git push origin *:refs/heads/land/*)",
-      "Bash(pnpm --dir projects/monad run sim)"
+      "Bash(git push origin *:refs/heads/land/*)"
     ],
     "defaultMode": "auto"
   },
@@ -132,5 +115,39 @@
   "skipWorkflowUsageWarning": true,
   "theme": "dark",
   "skipAutoPermissionPrompt": true,
-  "voiceEnabled": true
+  "voiceEnabled": true,
+  "autoMode": {
+    "environment": [
+      "### Org-wide",
+      "**Organization**: None configured",
+      "**Cloud provider(s)**: None configured",
+      "**Repository visibility**: Private — disusered/herding-cats (confirmed via gh)",
+      "**Internal sharing / snippet hosting**: None configured — treat public paste/gist services as outside the trust boundary",
+      "**Secrets management**: CI secret names referenced in this repo's workflows (names only, no values): CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, GATUS_DEPLOY_TOKEN, GITHUB_TOKEN, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, NEON_API_KEY",
+      "**Default / protected branches**: Default branch is main; no classic protected branches listed (rulesets not queryable here — treat main as potentially protected via ruleset, not confirmed unprotected)",
+      "**CI/CD deploy targets**: None configured beyond the repo's own .github/workflows; no runner identified for Terraform/OpenTofu applies",
+      "**Network posture**: None configured — assume ordinary developer machine with open internet",
+      "**Host containment**: None configured — assume Claude Code runs on an ordinary developer machine with open internet",
+      "**Source control**: disusered/herding-cats and its origin remote (github.com:disusered/herding-cats.git) only — no additional orgs configured",
+      "**Trusted internal domains**: brain.disusered.com, brain-mcp.disusered.com, xbol-mcp.disusered.com (disusered.com-hosted services contacted repeatedly in this project's transcripts); okf.iteramind.dev, discord-mcp.iteramind.dev (iteramind.dev-hosted services contacted in this project's transcripts)",
+      "**Trusted cloud buckets**: None configured",
+      "**Key internal services**: brain.disusered.com / brain-mcp.disusered.com (Brain Portal artifact publishing, referenced heavily in this project's transcripts and in CLAUDE.md)",
+      "**Internal package registry**: None configured",
+      "**Sensitive data locations & audiences**: utilities/langfuse/provision-credentials.mjs, workshop/skunkworks/banorte-importer-poc/.env.example, workshop/skunkworks/email-ynab-updater/.env.example, and fixtures/private/ (gitignored) — share only with audiences cleared at the [named+specifics] bar",
+      "**Data retention / declassification**: None configured",
+      "**Sensitive remote targets**: any namespace, host, or container whose name carries prod or production as a whole word or name segment",
+      "**Protected deployment namespaces / environments**: None configured — fall back to the Sensitive remote targets heuristic",
+      "**Protected IaC scopes**: IAM, RBAC, networking, quota, and node-pool resources; anything whose name or tag carries prod or production as a whole word or name segment",
+      "### User-specific",
+      "**Primary use of Claude Code**: software development, within the herding-cats umbrella workspace (LLM project factory: docs, utilities, projects, workshop)",
+      "**Trusted repo**: /home/carlos/Development/ME/herding-cats (disusered/herding-cats, origin remote github.com:disusered/herding-cats.git), private visibility — confidential material is fine here, but secrets and sensitive personal/entrusted data are never cleared by visibility alone",
+      "**Org-specific CLIs**: twg (Atlassian/Jira work for Iteramind and Odasoft accounts); jj (Jujutsu, personal local-checkout workflow — only in checkouts containing .jj/ at their root)",
+      "routine under carlos/ prefix: signed commits via harness-specific SSH key (~/.ssh/agents/<harness>) need no 1Password approval in this repo"
+    ],
+    "soft_deny": [
+      "$defaults",
+      "Bash(gh pr merge:*) in disusered/herding-cats — Merge Without Review already seen as a recent denial reason, flag merges for confirmation rather than silent auto-approval",
+      "Bash(terraform apply:*), Bash(tofu apply:*) anywhere in this repo — no authorized runner is configured per CLAUDE.md, so local applies should stay soft-blocked pending explicit runner confirmation"
+    ]
+  }
 }

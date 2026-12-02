@@ -19,7 +19,6 @@
     "read_file(/home/carlos/.gemini/antigravity/brain)",
 
     "mcp(brain-portal/*)",
-    "mcp(monad/*)",
     "mcp(okf-shared/okf_v1_context)",
     "mcp(okf-shared/okf_v1_index)",
     "mcp(okf-shared/okf_v1_list)",
@@ -48,13 +47,9 @@
     "command(systemctl --user restart)",
     "command(systemctl --user daemon-reload)",
     "command(/home/carlos/.cargo/bin/chimera)",
-    "command(pnpm --dir projects/monad run sim)",
-    "command(pnpm --dir projects/monad run typecheck)",
-    "command(pnpm --dir projects/monad run build)",
     "command(regex:^git +push +origin +[A-Za-z0-9_./-]+:refs/heads/land/[A-Za-z0-9_./-]+$)"
   ],
   "ask": [
-    "mcp(monad/canvas_archive)",
     "mcp(brain-portal/tasks_delete)",
     "mcp(brain-portal/people_merge)",
     "mcp(brain-portal/calendar_event_delete)",
