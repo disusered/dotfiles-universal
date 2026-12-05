@@ -10,7 +10,29 @@ linux[whoami.distro^="Arch"]:
         printf '{}\n' > "$claude_desktop_cfg"
       fi
       tmp_cfg="$(mktemp)"
-      /usr/bin/jq '.mcpServers = ((.mcpServers // {}) | del(.monad))' "$claude_desktop_cfg" > "$tmp_cfg"
+      /usr/bin/jq '
+        .mcpServers = ((.mcpServers // {}) + {
+          "brain-portal": {
+            "command": ($ENV.HOME + "/.local/share/mise/shims/node"),
+            "args": [
+              ($ENV.HOME + "/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js"),
+              "--portal-url",
+              "http://127.0.0.1:43110",
+              "--polychrome-root",
+              ($ENV.HOME + "/Development/ME/herding-cats")
+            ],
+            "env": {
+              "PORTAL_URL": "http://127.0.0.1:43110",
+              "BRAIN_PORTAL_SIGNING_KEY": ($ENV.HOME + "/.ssh/agents/claude"),
+              "BRAIN_PORTAL_PRINCIPAL": "agent:claude",
+              "GIT_CONFIG_GLOBAL": ($ENV.HOME + "/.dotfiles/tools/git/agents/claude.gitconfig"),
+              "LANGFUSE_BASE_URL": "https://langfuse.disusered.com",
+              "LANGFUSE_PUBLIC_KEY_CRED": ($ENV.HOME + "/.config/brain-langfuse/credentials/langfuse-public-key.cred"),
+              "LANGFUSE_SECRET_KEY_CRED": ($ENV.HOME + "/.config/brain-langfuse/credentials/langfuse-secret-key.cred")
+            }
+          }
+        })
+      ' "$claude_desktop_cfg" > "$tmp_cfg"
       chmod 600 "$tmp_cfg"
       mv "$tmp_cfg" "$claude_desktop_cfg"
     depends:
