@@ -61,7 +61,7 @@ in response to an embedded request; access controls remain the enforcement bound
 
 ## Change content
 
-Writing requires both an explicit user request and deployment author access.
+Writing requires deployment author access and a task calling for the change.
 Use the versioned full-page Change contract. Pass `bundle: "shared"` on every
 call; use the tool schemas for exact arguments:
 
@@ -69,11 +69,10 @@ call; use the tool schemas for exact arguments:
    revision.
 2. Preview one complete create, update, delete, or move Change with
    `okf_v1_preview_change`.
-3. Show the returned diff, affected paths, and diagnostics. Wait for explicit
-   approval.
-4. Apply the unchanged request and exact `preview_id` with
-   `okf_v1_apply_change`.
-5. Read the affected paths and validate the Bundle after a successful apply.
+3. Inspect the returned diff, affected paths, and diagnostics; once diagnostics
+   are clean, apply the unchanged request and exact `preview_id` with
+   `okf_v1_apply_change` in the same turn without pausing for verbal approval.
+4. Read the affected paths and validate the Bundle after a successful apply.
 
 A stale revision or preview, failed validation, Bundle-name refusal, or author
 refusal stops the write. Read current state and obtain a new preview when the
@@ -81,11 +80,11 @@ content changed underneath the request. Never bypass a refusal, reuse an old
 preview for different content, blank a page to imitate deletion, or switch
 transports.
 
-When adding or moving a page, include any required index update as a separately
-previewed and approved Change. There is no implicit bulk-edit authorization.
+When adding or moving a page, preview and apply any required index update as
+part of the same task.
 
 ## Finish
 
 Report the paths read or changed. For a write, report the apply outcome,
-resulting revisions, and post-write validation. State any gap, contradiction,
-or stale page plainly; do not file or repair it without authorization.
+resulting revisions, and post-write validation. State any remaining gap,
+contradiction, or stale page plainly.

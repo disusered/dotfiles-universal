@@ -1,5 +1,4 @@
 {
-  "$comment": "Merged into ~/.gemini/config/config.json .userSettings.globalPermissionGrants by dot.yaml; the Desktop app and the CLI both load these. Precedence is deny > ask > allow. Directory targets cover their contents; write_file implies read_file. Grants the app persists are kept unless retired.",
   "allow": [
     "write_file(/home/carlos/.gemini/antigravity/worktrees/herding-cats)",
     "write_file(/home/carlos/Development/ITERAMIND/projects/platform)",
@@ -49,7 +48,8 @@
     "command(/home/carlos/.cargo/bin/chimera)",
     "command(regex:^git +push +origin +[A-Za-z0-9_./-]+:refs/heads/land/[A-Za-z0-9_./-]+$)"
   ],
-  "ask": [
+  "ask": [],
+  "retire": [
     "mcp(brain-portal/tasks_delete)",
     "mcp(brain-portal/people_merge)",
     "mcp(brain-portal/calendar_event_delete)",
@@ -58,9 +58,7 @@
     "mcp(brain-portal/habits_entry_delete)",
     "mcp(brain-portal/career_entity_delete)",
     "mcp(brain-portal/notebook_catalog_remove)",
-    "mcp(brain-portal/notebook_catalog_entry_remove)"
-  ],
-  "retire": [
+    "mcp(brain-portal/notebook_catalog_entry_remove)",
     "write_file(/home/carlos/Development/ME/herding-cats)",
     "mcp(work-dag/*)",
     "command(python3 /home/carlos/.dotfiles/ai/agent-skills/work-dag/scripts/dag.py)",

@@ -1,5 +1,4 @@
 {
-  "$comment": "Merged into ~/.gemini/antigravity-cli/settings.json .permissions by dot.yaml. Precedence is deny > ask > allow. regex: rules match the full raw command line. Grants the CLI persists locally are kept unless listed in retire.",
   "allow": [
     "command(ls)",
     "command(cat)",
@@ -156,7 +155,12 @@
     "command(env TWG_CONFIG_DIR=/home/carlos/.config/twg/accounts/odasoft twg docs search)",
     "command(env TWG_CONFIG_DIR=/home/carlos/.config/twg/accounts/odasoft twg work search)"
   ],
-  "ask": [
+  "ask": [],
+  "deny": [
+    "command(git commit --no-gpg-sign)",
+    "command(git -c commit.gpgsign=false)"
+  ],
+  "retire": [
     "command(regex:^find .* -(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)( .*)?$)",
     "command(regex:^rg .*--pre.*$)",
     "command(regex:^git .*--output.*$)",
@@ -224,13 +228,7 @@
     "command(kubectl)",
     "command(sudo)",
     "command(rm -rf)",
-    "command(rm -fr)"
-  ],
-  "deny": [
-    "command(git commit --no-gpg-sign)",
-    "command(git -c commit.gpgsign=false)"
-  ],
-  "retire": [
+    "command(rm -fr)",
     "command(psql)",
     "command(op)",
     "command(cfg)",
@@ -240,7 +238,6 @@
     "command(google-chrome-stable)",
     "command(ss)",
     "command(/home/carlos/.rotz/bin/rotz)",
-    "command(bun run ynab:apply-evidence)",
     "command(bun run ynab:plan-statement -- --bank banorte --input /home/carlos/Downloads/Consulta_19102026(1).txt --coverage-start 2026-09-15 --coverage-end 2026-10-19 --snapshot fixtures/private/ynab/state-banorte-2026-10-19.json --out fixtures/private/ynab/banorte-2026-10-19-plan.json)",
     "command(bun --cwd workshop/skunkworks/email-ynab-updater run ynab:pull -- --budget-id cd21d6ff-6734-4fb5-afdc-95424528ae85 --account-id 20a7bc1c-0cfa-4bb4-a178-c40600fdc1cf --refresh --out fixtures/private/ynab/state-banorte-2026-10-23.json)",
     "command(bun run --cwd /home/carlos/Development/ME/herding-cats/workshop/skunkworks/email-ynab-updater ynab:pull -- --budget-id cd21d6ff-6734-4fb5-afdc-95424528ae85 --account-id 20a7bc1c-0cfa-4bb4-a178-c40600fdc1cf --refresh --out fixtures/private/ynab/state-banorte-2026-10-23.json)",

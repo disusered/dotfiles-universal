@@ -1,14 +1,15 @@
-# Codex exec policy. Rules control commands requested outside the sandbox.
-
 prefix_rule(
-    pattern = [["tofu", "terraform"]],
+    pattern = [["tofu", "terraform"], ["init", "plan", "apply", "destroy"]],
     decision = "forbidden",
-    justification = "Do not run Terraform/OpenTofu locally. The cat-infra repo plans on PR and applies on merge through GitHub Actions.",
+    justification = "Do not run Terraform/OpenTofu init, plan, apply, or destroy locally; CI runners own them.",
     match = [
         "tofu plan",
         "tofu apply",
         "terraform init",
         "terraform plan",
+    ],
+    not_match = [
+        "tofu fmt -recursive",
     ],
 )
 
@@ -72,24 +73,9 @@ prefix_rule(pattern=["dotnet", "build"], decision="allow")
 prefix_rule(pattern=["dotnet", "run"], decision="allow")
 
 prefix_rule(
-    pattern = [["sh", "bash", "zsh"]],
-    decision = "prompt",
-    justification = "Review shell invocations that are not covered by underlying command rules; a shell invocation alone does not identify a downloaded installer.",
-    match = [
-        "sh",
-        "bash",
-        "zsh",
-        "sh -s",
-        "bash -s",
-        "zsh -lc 'TWG_CONFIG_DIR=~/.config/twg/accounts/iteramind twg jira board --help'",
-        "bash local-script.sh",
-    ],
-)
-
-prefix_rule(
     pattern = ["curl"],
     decision = "allow",
-    justification = "curl is allowed for direct HTTP requests. Executing downloaded content requires a separate command review.",
+    justification = "curl is allowed for direct HTTP requests.",
     match = [
         "curl https://example.com",
         "curl -fsSL https://example.com/install.sh",
@@ -97,111 +83,9 @@ prefix_rule(
 )
 
 prefix_rule(
-    pattern = ["psql"],
-    decision = "prompt",
-    justification = "psql runs arbitrary SQL against any reachable database, including writes and tunnelled production hosts; review each invocation.",
-    match = [
-        "psql --version",
-        "psql postgresql://localhost/postgres -c 'select 1'",
-        "psql -h db.example.com -c 'delete from users'",
-    ],
-)
-
-# Guards. When rules overlap, Codex applies the strictest decision, so these
-# prompt rules keep approval even if a broader allow rule is added later.
-prefix_rule(
-    pattern = ["git", ["push", "cherry-pick", "rebase", "merge", "restore", "clean"]],
-    decision = "prompt",
-    justification = "Remote pushes and history or worktree rewrites need explicit authorization.",
-    match = [
-        "git push origin main",
-        "git cherry-pick abc123",
-        "git restore src/app.ts",
-    ],
-    not_match = [
-        "git merge-tree a b",
-        "git status",
-    ],
-)
-prefix_rule(pattern=["git", "reset", "--hard"], decision="prompt")
-prefix_rule(pattern=["git", "branch", ["-D", "-d", "--delete"]], decision="prompt")
-prefix_rule(pattern=["jj", ["rebase", "abandon"]], decision="prompt")
-prefix_rule(pattern=["jj", "git", "push"], decision="prompt")
-
-prefix_rule(
-    pattern = ["gh", ["api", "release"]],
-    decision = "prompt",
-    justification = "gh api can send any method to GitHub; releases publish outward.",
-    match = [
-        "gh api -X DELETE repos/o/r/branches/x",
-        "gh release create v1",
-    ],
-)
-prefix_rule(pattern=["gh", "pr", ["create", "edit", "close", "merge", "comment", "review"]], decision="prompt")
-prefix_rule(pattern=["gh", "issue", ["create", "edit", "close", "comment"]], decision="prompt")
-prefix_rule(pattern=["gh", "repo", ["create", "delete", "edit"]], decision="prompt")
-prefix_rule(pattern=["gh", ["secret", "variable"], ["set", "delete"]], decision="prompt")
-
-prefix_rule(
-    pattern = ["op", ["item", "read", "document", "inject"]],
-    decision = "prompt",
-    justification = "These print or change 1Password secrets; check presence without revealing values.",
-    match = [
-        "op item get Login --reveal",
-        "op read op://Personal/x/credential",
-    ],
-    not_match = [
-        "op run -- env",
-        "op whoami",
-    ],
-)
-prefix_rule(pattern=["gcloud", "secrets", "versions", "access"], decision="prompt")
-
-prefix_rule(
-    pattern = [["argocd", "kubectl", "./scripts/deploy.sh"]],
-    decision = "prompt",
-    justification = "Cluster and deployment commands change shared environments.",
-    match = [
-        "argocd app sync api",
-        "kubectl delete pod api",
-        "./scripts/deploy.sh",
-    ],
-)
-prefix_rule(pattern=["make", "release"], decision="prompt")
-prefix_rule(pattern=["npm", "run", "db:reset"], decision="prompt")
-prefix_rule(pattern=["dotnet", "ef", "database"], decision="prompt")
-prefix_rule(pattern=["bun", "run", "ynab:apply-evidence"], decision="prompt")
-prefix_rule(pattern=[["docker", "podman"], ["run", "exec", "rm", "rmi"]], decision="prompt")
-prefix_rule(pattern=[["docker", "podman"], ["system", "volume"], ["prune", "rm"]], decision="prompt")
-prefix_rule(pattern=["docker", "compose", ["down", "rm"]], decision="prompt")
-
-prefix_rule(
-    pattern = ["sudo"],
-    decision = "prompt",
-    justification = "Root commands need review.",
-    match = [
-        "sudo pacman -S uv",
-    ],
-)
-prefix_rule(
-    pattern = ["rm", ["-rf", "-fr", "-r", "-R", "--recursive"]],
-    decision = "prompt",
-    justification = "Recursive removal needs review.",
-    match = [
-        "rm -rf build",
-    ],
-    not_match = [
-        "rm uv.lock",
-    ],
-)
-prefix_rule(pattern=["cfg", ["cleanup", "dev", "down"]], decision="prompt")
-prefix_rule(pattern=["cfg", "process", ["stop", "restart"]], decision="prompt")
-prefix_rule(pattern=[["polychromectl", "/home/carlos/.cargo/bin/polychromectl"], ["black", "proposal", "red"]], decision="prompt")
-
-prefix_rule(
     pattern = [["polychromectl", "/home/carlos/.cargo/bin/polychromectl"], ["validate", "lint", "index", "search", "export", "viz", "federation", "refresh", "log", "--help", "--version"]],
     decision = "allow",
-    justification = "Polychrome checks, search and derived-output refreshes; publication, journal and decision commands prompt.",
+    justification = "Polychrome checks, search, and derived-output refreshes.",
     match = [
         "polychromectl lint",
         "/home/carlos/.cargo/bin/polychromectl search tasks",
@@ -510,7 +394,6 @@ prefix_rule(pattern=["docker", "compose", "up", "--help"], decision="allow")
 prefix_rule(pattern=["git", "rev-parse", "--show-toplevel"], decision="allow")
 prefix_rule(pattern=["set", "-e"], decision="allow")
 
-# Direct TWG reads for configured accounts; varying keys and queries reuse approval.
 prefix_rule(pattern=["twg", "help"], decision="allow")
 prefix_rule(pattern=["env",["TWG_CONFIG_DIR=/home/carlos/.config/twg/accounts/iteramind","TWG_CONFIG_DIR=/home/carlos/.config/twg/accounts/odasoft"],"twg","help"], decision="allow")
 prefix_rule(pattern=["env",["TWG_CONFIG_DIR=/home/carlos/.config/twg/accounts/iteramind","TWG_CONFIG_DIR=/home/carlos/.config/twg/accounts/odasoft"],"twg","jira","workitem","get"], decision="allow")

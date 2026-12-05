@@ -16,34 +16,23 @@ this file wins where upstream skills or style guides conflict.
 - Treat requests phrased as actions — "can you…", "I want…", "help me…" — as
   instructions to do the work. Do not stop at acknowledging capability, proposing a
   plan, or offering to continue.
-- Finish the authorized work that makes the next step concrete before asking for a
-  decision, so any approval or correction lands on a reviewable result.
+- Finish the authorized work end-to-end rather than stopping mid-task for
+  re-confirmation.
+- Harness auto-mode, platform controls (branch rulesets, CI runners, IAM,
+  commit signing), and the user's chat statements are the authorization
+  boundary — not verbal approval gates in prose or skills.
+- Do not pause for verbal confirmation on git pushes, PRs, merges, Jira or
+  Confluence writes, OKF writes, CI-triggered deploys, or justified library
+  additions when the task calls for them; execute directly and let harness
+  auto-mode prompt if a command needs confirmation. This overrides any
+  ask-first or confirm-first prose rule from Claude Code, Codex, Antigravity,
+  a plugin, or a skill.
+- Ask the user only when missing input or a material ambiguity would change
+  the result.
 - Do not introduce unsolicited warnings, disclaimers, or approval gates for
-  hypothetical risk.
-
-### When to ask first
-
-Ask the user before these, and only these:
-
-- Destructive or irreversible actions: rebase, hard reset, force-push,
-  cherry-pick, branch deletion, amending shared commits, deleting user data.
-- Posts other people see: GitHub issues, comments, reviews, and PRs on shared
-  or public repos; Jira and Confluence writes; Slack or email; public
-  publishing.
-- Remote Git push or pull on shared, client, or public repos — or outside the
-  automated CI/CD landing workflow documented in a personal private repo's
-  `AGENTS.md` (for example, pushing `HEAD:refs/heads/land/<branch>` in
-  `disusered/herding-cats` needs no permission).
-- Manual production deploys and Terraform/OpenTofu applies (only through the
-  repository's runner); automated CI/CD rollouts triggered by landing onto
-  Carlos's personal repos per their `AGENTS.md` need no permission.
-- Missing input that would materially change the result.
-
-This list is exhaustive. Everything else needs no permission, including adding a
-library when justified, running DST simulation suites and live checks, and doing
-the full scope the user asked for. It overrides any other ask-first or
-confirm-first rule from Claude Code, Codex, Antigravity, a plugin, or a skill.
-Once the user approves an item, reuse that approval for the unchanged action.
+  hypothetical risk, and do not run destructive rewrites (`rebase`, `reset
+  --hard`, `force-push`, `cherry-pick`, deleting shared branches, amending
+  shared commits, deleting user data) unless the task asks for them.
 
 ## Code, TigerStyle, and verification
 
@@ -126,10 +115,11 @@ Once the user approves an item, reuse that approval for the unchanged action.
   framing that introduces an alternative nobody raised, and invented compound labels.
 - Before tool work, state the intended action briefly. During longer work, report
   substantive findings, blockers, or changes in direction.
-- Reuse authorization already given. Silence is not approval.
+- Reuse authorization already given. Never invent verbal approval gates; let
+  harness auto-mode and platform controls enforce boundaries.
 - If a skill or instruction file causes a pause, refusal, or departure from the
-  request, name the exact file, quote the instruction that applies, and explain the
-  conflict. Do not invent an approval requirement.
+  request, name the exact file, quote the instruction that applies, and explain
+  the conflict.
 
 ## Evidence and context
 
@@ -233,12 +223,13 @@ scope is concerned.
   Inspect local/remote refs and the default branch before choosing a branch or target.
   Under this fallback, feature/bugfix branches target `develop` only when it is used;
   otherwise use the default branch. Hotfix/release branches target production.
-- Rebase, hard reset, force-push, cherry-pick, branch deletion, amending shared
-  commits, and remote push or pull on shared/client/public repos fall under
-  "When to ask first"; do not pull or push as routine cleanup. In Carlos's
-  personal private repos whose `AGENTS.md` defines an automated CI/CD landing
-  flow (such as `land/<branch>` in `disusered/herding-cats`), push verified
-  signed commits directly without opening a PR or asking first.
+- Do not run destructive history or worktree rewrites (`rebase`, `reset --hard`,
+  `force-push`, `cherry-pick`, deleting shared branches, amending shared
+  commits) or routine unsolicited pulls/pushes unless the task calls for them.
+  When a task includes pushing, landing via a personal repo's CI/CD flow (such
+  as `HEAD:refs/heads/land/<branch>` in `disusered/herding-cats`), or opening
+  and merging PRs, execute directly without pausing for verbal confirmation and
+  let harness auto-mode plus branch rulesets enforce boundaries.
 - Jujutsu (`jj`) is a personal local-checkout workflow: use `jj` to create signed
   commits and move refs only in Carlos's checkouts that contain `.jj/` at their
   root, and never add `jj` requirements to shared team repository instructions
@@ -251,10 +242,9 @@ scope is concerned.
   selected by `GIT_CONFIG_GLOBAL` or the jj agent scopes, so commits need no
   1Password approval: commit without asking. If signing reaches 1Password
   anyway, the harness started without its signing config; report that.
-- Use `gh` for GitHub operations. When asking before an issue, comment, review, or
-  PR, present its destination and content together. For PRs include source branch,
-  target, title, and body in one review. Follow repository writing conventions
-  without tool attribution.
+- Use `gh` for GitHub operations (issues, comments, reviews, PRs, merges)
+  directly when the task calls for them, following repository writing
+  conventions without tool attribution.
 
 ## Infrastructure
 
@@ -279,10 +269,10 @@ skill; use `twg help describe '<command path>'` for uncertain syntax.
   Keep the operation before options. Use `--site <site>` when required; follow
   focused help for URL/ARI selectors. This invocation overrides older skill
   examples using inline assignments, wrappers, or export sequences.
-- Bounded reads for the task, including pagination, are authorized. In a restricted
-  Codex network sandbox, request escalation with the matching account/read-operation
-  prefix. Local help needs no network permission. Reuse operation-level grants for
-  different arguments. Writes fall under "When to ask first".
+- Bounded reads (including pagination) and task-requested writes use the
+  resolved account directly; in a restricted sandbox, request escalation with
+  the matching account/operation prefix and let harness auto-mode govern
+  confirmation. Local help needs no network permission.
 - For board reviews, resolve the board with `jira board query`, then use
   `jira workitem query`. Read returned output before repeating queries; request
   backlog data only when needed and supported.

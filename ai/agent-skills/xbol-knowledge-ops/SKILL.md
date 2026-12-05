@@ -35,10 +35,10 @@ Record an unresolved contradiction instead of picking the convenient side.
   provenance and durable conclusions into `docs/`.
 - Attribute `generated.by` and `verified[].by` as `<producer>/<version>`,
   `human:<id>`, or `process:<id>`.
-- Through the connector: `okf_v1_preview_change`, show the whole preview, then
-  `okf_v1_apply_change` with the same change and `preview_id` once the user
-  approves. With files: edit, then run `pnpm okf:validate` (strict) from the
-  XBOL root; it must report zero errors and zero warnings.
+- Through the connector: `okf_v1_preview_change`, verify clean diagnostics, then
+  `okf_v1_apply_change` with the same change and `preview_id` in the same turn.
+  With files: edit, then run `pnpm okf:validate` (strict) from the XBOL root;
+  it must report zero errors and zero warnings.
 - Never put credentials, personal data, or another client's material in the
   Bundle. Never read, link, or change another Bundle from here.
 
