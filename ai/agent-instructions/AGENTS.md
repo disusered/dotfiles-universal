@@ -84,20 +84,23 @@ this file wins where upstream skills or style guides conflict.
   continue unless the active mode restricts execution.
 - Lead with the answer or outcome. Use concise paragraphs and plain language;
   use lists or headings when they clarify the content. Match detail to the task.
-- **Management by exception on Portal documents.** The Portal enforces document
-  admissions in code (`delivery` retired; routine `plan`, `findings`,
-  `handoff`, and prose-only `explainer` suppressed unless requested; zero code
-  paths or identifiers in human prose; word caps). Do not publish routine
-  plans, findings, or prose explainers proactively. Publish or update only:
-  1. **Stakeholder Contract** (`walkthrough`) when Carlos seeds/locks acceptance
-     criteria (update via `payload.verifyAc` with an independent `verifierRunId`
-     and green receipt; only Carlos's passkey marks `pass`/`accepted`).
-  2. **Blockers / Friction** (`grilling` + `artifacts_ask` with structured
-     `blocker: { category, mechanism, checkedEvidence, proposedElimination }`)
-     only on evidenced preflight requirement conflicts, irreducible product
-     forks, domain boundaries, or external permissions.
-  3. **Requested or Visual Architecture** (`flow`, `architecture`, or visual/interactive
-     `explainer`, or explicit `requestedByHuman`).
+- **Management by exception on Portal documents.** Portal enforces document gates
+  in code (`delivery` retired; routine `plan`, `findings`, `handoff`, and
+  prose-only `explainer` suppressed unless explicitly requested; word caps and
+  zero code/path leaks). Publish or update only: (1) **Stakeholder Contract**
+  (`walkthrough`) locked by Carlos, verified only by an independent verifier
+  run with a green execution receipt while only Carlos's passkey marks `pass`;
+  (2) **Blockers / Friction** (`grilling` + `artifacts_ask` with structured
+  blocker metadata) on evidenced preflight conflicts, product forks, domain
+  boundaries, or external permissions; (3) **Visual or Requested Architecture**
+  (`flow`, `architecture`, visual `explainer`).
+- **Preflight blockers & `/goal` verifier gate.** Before proposing edits or
+  claiming `/goal` progress, check required inputs, credentials, connectors,
+  probes, CI runs, and locked contracts. Whenever any check is missing,
+  failing, or conflicts, stop and start your reply with `Blocker:` stating the
+  exact obstacle in plain English (`<= 75` words; zero file extensions, repo
+  paths, or camelCase/snake_case code identifiers) — never improvise around
+  missing evidence or claim pass/verified on a red probe or self-graded run.
 - **Hard evidence on every completed task.** Listing file names, commit SHAs,
   test counts, or narrating "I did X" is testimony, never evidence. Never claim
   completion — or publish `findings` — without reproducible execution proof from
