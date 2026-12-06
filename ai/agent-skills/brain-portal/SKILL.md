@@ -32,36 +32,16 @@ is not a chatbot, an agent runtime, or a general-purpose database interface.
   whenever MCP tool contracts or `signer.ts` change in development before a full
   `scripts/deploy.sh` release.
 
-## Publish a Session Document Artifact (Decision 0117)
+## Session Document Rules
 
-- **Never publish `delivery` artifacts.** Do not create `purpose: "delivery"` /
-  `kind: "delivery"` Session Document Artifacts or completion receipts. When
-  shipping a feature or fix, show and demo the actual live working feature
-  directly instead.
-- Publish other structured session deliverables (`plan`, `grilling`, `handoff`,
-  `explainer`, `findings`) via the `brain-portal` MCP tool `artifacts_publish`
-  (or `pnpm portalctl artifact publish`) when that document kind actually fits
-  the task:
-
-- Match `purpose` to `data.sessionDocument.kind`: `plan` -> `plan`,
-  `interview` -> `grilling`, `handoff` -> `handoff`,
-  `explain` -> `explainer`, `research` -> `findings`.
-- **No duplication in chat:** Reply in chat with **only** the returned
-  `terminalLine`, the Portal link (`https://brain.disusered.com/artifacts/<slug>`),
-  and 1–2 sentences. Never dump the full plan, interview, handoff, explainer, or
-  research findings in chat text.
-- **Hard evidence required on `findings` and completed work:** Listing file
-  names, commit SHAs, unit-test counts, or narrating "I did X" is testimony,
-  never evidence. Never publish a `findings` artifact or claim completion
-  without reproducible execution proof from the real target environment: exact
-  commands run with raw observed outputs and measurements (status codes,
-  timings, byte sizes, simulator seeds and canary kills), plus real browser
-  captures/DOM snapshots and live URLs under real CSP/headers for UI work.
-- When `artifacts_publish` returns `verdictTaskId`, wait for Carlos's verdict
-  with `artifacts_ask_result` (`taskId: verdictTaskId`) and reply to any open
-  0097 passage notes (`threads_read` / `threads_reply`). Update plan step
-  progress live via `artifacts_state_patch` on `path: "sessionDocument.steps.<id>"`
-  (`"upcoming" | "current" | "done" | "blocked"`).
+Portal enforces session-document admission in code (`delivery` retired; routine
+`plan`, `findings`, `handoff`, and prose-only `explainer` suppressed for agents
+unless `requestedByHuman: true`; zero code paths/identifiers and word caps).
+Publish only stakeholder contracts (`walkthrough`), preflight blocker rounds
+(`grilling` + `artifacts_ask` with structured `blocker`), or visual/requested
+architecture (`flow`, `architecture`, visual `explainer`). Reply with only the
+`terminalLine`, Portal link, and 1–2 sentences, plus hard execution proof from
+the live runtime.
 
 ## Publish an Artifact
 

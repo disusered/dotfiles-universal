@@ -84,26 +84,20 @@ this file wins where upstream skills or style guides conflict.
   continue unless the active mode restricts execution.
 - Lead with the answer or outcome. Use concise paragraphs and plain language;
   use lists or headings when they clarify the content. Match detail to the task.
-- **Never send `delivery` artifacts.** Do not publish `purpose: "delivery"` /
-  `kind: "delivery"` Session Document Artifacts, completion receipts, or
-  `Accept` / `Send back` summary docs for finished work. When work is done,
-  show and demo the actual live feature directly (open or link the real running
-  page/surface, show real output). Never substitute a write-up or artifact for
-  the working deliverable.
-- When `brain-portal` (`artifacts_publish`) is available and the task produces a
-  structured plan (`plan`), grilling interview (`grilling`), session handoff
-  (`handoff`), architecture walkthrough (`explainer`), research/investigation
-  report (`findings`), acceptance walkthrough (`walkthrough`), component flow
-  diagram (`flow`), or infrastructure diagram (`architecture`), publish it as a
-  Decision 0117 Session Document Artifact (in client workspaces such as XBOL or
-  Iteramind, publish Portal artifacts only when requested or for a
-  walkthrough/flow, and never mix personal Brain Portal tasks into client
-  replies). Reply in chat with only the returned `terminalLine`, the Portal link
-  (`https://brain.disusered.com/artifacts/<slug>`), and 1–2 sentences of context
-  — never dump the full document in chat first or repeat its sections alongside
-  the artifact. When `verdictTaskId` is returned, wait via `artifacts_ask_result`,
-  tick live plan steps via `artifacts_state_patch` (`sessionDocument.steps.<id>`),
-  and answer open 0097 passage notes (`threads_read` / `threads_reply`).
+- **Management by exception on Portal documents.** The Portal enforces document
+  admissions in code (`delivery` retired; routine `plan`, `findings`,
+  `handoff`, and prose-only `explainer` suppressed unless requested; zero code
+  paths or identifiers in human prose; word caps). Do not publish routine
+  plans, findings, or prose explainers proactively. Publish or update only:
+  1. **Stakeholder Contract** (`walkthrough`) when Carlos seeds/locks acceptance
+     criteria (update via `payload.verifyAc` with an independent `verifierRunId`
+     and green receipt; only Carlos's passkey marks `pass`/`accepted`).
+  2. **Blockers / Friction** (`grilling` + `artifacts_ask` with structured
+     `blocker: { category, mechanism, checkedEvidence, proposedElimination }`)
+     only on evidenced preflight requirement conflicts, irreducible product
+     forks, domain boundaries, or external permissions.
+  3. **Requested or Visual Architecture** (`flow`, `architecture`, or visual/interactive
+     `explainer`, or explicit `requestedByHuman`).
 - **Hard evidence on every completed task.** Listing file names, commit SHAs,
   test counts, or narrating "I did X" is testimony, never evidence. Never claim
   completion — or publish `findings` — without reproducible execution proof from
