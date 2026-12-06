@@ -73,5 +73,19 @@ __pycache__/
 /ai/claude/skills/omniverse-assets
 /ai/claude/skills/synced/
 /ai/claude/skills/.trash/
+/ai/claude/skills/baseline-ui
+/ai/claude/skills/component-canvas
+/ai/claude/skills/create-canvas
+/ai/claude/skills/create-design-md
+/ai/claude/skills/device-frames
+/ai/claude/skills/extract-taste
+/ai/claude/skills/filming-software
+/ai/claude/skills/fixing-accessibility
+/ai/claude/skills/fixing-metadata
+/ai/claude/skills/fixing-motion-performance
+/ai/claude/skills/improve-ui
+/ai/claude/skills/photographing-software
+/ai/claude/skills/session-reels
+/ai/claude/skills/ui-skills-root
 # skill-creator eval output.
 /ai/claude/skills/*-workspace/

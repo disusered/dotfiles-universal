@@ -1,0 +1,10 @@
+linux|darwin:
+  installs:
+    cmd: |
+      set -eu
+      npx --yes skills add ibelick/skills -g --skill '*' --agent claude-code codex -y
+    depends:
+      - /ai/agent-skills
+      - /ai/claude
+      - /ai/codex
+      - /ai/antigravity-cli
