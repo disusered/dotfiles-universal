@@ -31,8 +31,6 @@ const PROSE_FILES = [
   "ai/agent-instructions/AGENTS.md",
   "ai/chatgpt/instructions.md",
   "ai/claude/desktop/instructions.md",
-  "ai/agent-skills/okf-shared-bundle/SKILL.md",
-  "ai/agent-skills/xbol-knowledge-ops/SKILL.md",
 ];
 
 function readJsonChecked(filePath, relPath, diagnostics) {
@@ -280,8 +278,6 @@ function writeCleanFixture(root, homeDir) {
     "ai/codex/rules",
     "ai/agent-instructions",
     "ai/chatgpt",
-    "ai/agent-skills/okf-shared-bundle",
-    "ai/agent-skills/xbol-knowledge-ops",
   ];
   for (const dir of dirs) mkdirSync(join(root, dir), { recursive: true });
   mkdirSync(join(homeDir, ".gemini/antigravity-cli"), { recursive: true });

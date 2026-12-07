@@ -11,11 +11,7 @@ Portal → **verify** the Artifact.
 
 Paths below are absolute because this skill is shared across harnesses; the code
 lives in Herding Cats (`~/Development/ME/herding-cats`, written `$CATS` below).
-Background, hashes and the reconciliation algorithm are in the Polychrome runbook
-`runbooks/meeting-transcription-colab-to-portal`: read it at
-`$CATS/polychrome/runbooks/meeting-transcription-colab-to-portal.md`, or through
-the Brain Portal connector's `okf_v1_read` (bundle `polychrome`) when the repo is
-not open. Follow-up work is in the Portal Notebook "Meeting transcripts & People".
+Follow-up work is in the Portal Notebook "Meeting transcripts & People".
 
 ## Pieces
 

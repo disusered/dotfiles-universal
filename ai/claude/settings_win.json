@@ -4,7 +4,6 @@
     "code-review": "off",
     "codebase-design": "off",
     "diagnosing-bugs": "off",
-    "documentation-and-adrs": "off",
     "grill-with-docs": "off",
     "implement": "off",
     "implement-spec": "off",

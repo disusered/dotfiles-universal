@@ -1,4 +1,4 @@
 interface:
   display_name: "Why"
-  short_description: "Reconstruct design rationale from Git history, PRs, ADRs, and OKF records"
+  short_description: "Reconstruct design rationale from Git history and PR threads"
   default_prompt: "Use $why to trace why this code or decision was built this way from commit history and primary records."

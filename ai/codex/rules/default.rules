@@ -82,15 +82,6 @@ prefix_rule(
     ],
 )
 
-prefix_rule(
-    pattern = [["polychromectl", "/home/carlos/.cargo/bin/polychromectl"], ["validate", "lint", "index", "search", "export", "viz", "federation", "refresh", "log", "--help", "--version"]],
-    decision = "allow",
-    justification = "Polychrome checks, search, and derived-output refreshes.",
-    match = [
-        "polychromectl lint",
-        "/home/carlos/.cargo/bin/polychromectl search tasks",
-    ],
-)
 prefix_rule(pattern=["systemctl", "--user", ["status", "show", "cat", "list-units", "list-timers", "is-active", "is-enabled"]], decision="allow")
 
 prefix_rule(
@@ -356,8 +347,6 @@ prefix_rule(pattern=["claude", "plugin", "install"], decision="allow")
 prefix_rule(pattern=["bun", "run", "local:up"], decision="allow")
 prefix_rule(pattern=["./tests/db/talonarios/run.sh"], decision="allow")
 prefix_rule(pattern=["bun", "run", "local:stop"], decision="allow")
-prefix_rule(pattern=["polychromectl", "log", "polychrome", "--message", "Record cfg workspace session design"], decision="allow")
-prefix_rule(pattern=["polychromectl", "refresh", "polychrome"], decision="allow")
 prefix_rule(pattern=["source", ".env.example"], decision="allow")
 prefix_rule(pattern=["nvim-notebook", "--headless"], decision="allow")
 prefix_rule(pattern=["pnpm", "build"], decision="allow")
@@ -370,9 +359,6 @@ prefix_rule(pattern=["gh", "run", "view"], decision="allow")
 prefix_rule(pattern=["npm", "pack"], decision="allow")
 prefix_rule(pattern=["npm", "view"], decision="allow")
 prefix_rule(pattern=["pnpm", "check"], decision="allow")
-prefix_rule(pattern=["pnpm", "okf:visualize"], decision="allow")
-prefix_rule(pattern=["pnpm", "okf:validate"], decision="allow")
-prefix_rule(pattern=["pnpm", "okf:inspect"], decision="allow")
 prefix_rule(pattern=["pnpm", "add", "--save-exact"], decision="allow")
 prefix_rule(pattern=["pnpm", "test:xbol-index"], decision="allow")
 prefix_rule(pattern=["jj", "diff"], decision="allow")

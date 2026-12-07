@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Build direct-upload skill archives from their canonical dotfiles sources."""
 
 import hashlib
 import json
@@ -13,8 +12,7 @@ def main():
     dest = here / "dist"
     dest.mkdir(exist_ok=True)
     receipts = []
-    # The organization's shared Bundle skill is delivered by its GitHub marketplace.
-    for name in ("plain-english", "operational-report", "okf-knowledge-ops"):
+    for name in ("plain-english", "operational-report"):
         root = source / name
         if not (root / "SKILL.md").is_file():
             raise FileNotFoundError(root / "SKILL.md")
