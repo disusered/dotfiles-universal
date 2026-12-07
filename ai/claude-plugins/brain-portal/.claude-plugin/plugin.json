@@ -1,9 +1,9 @@
 {
   "name": "brain-portal",
   "displayName": "Brain Portal",
-  "version": "1.2.1",
-  "description": "Skills for Carlos's personal day and the Polychrome knowledge base, used with the Brain Portal connector.",
+  "version": "1.2.2",
+  "description": "Skills for Carlos's personal day, tasks, transcripts, media editions, and financial planning, used with the Brain Portal connector.",
   "author": { "name": "Carlos Rosquillas" },
   "homepage": "https://brain.disusered.com",
-  "keywords": ["knowledge", "okf", "polychrome", "tasks", "today"]
+  "keywords": ["tasks", "today", "transcripts", "media"]
 }

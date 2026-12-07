@@ -6,20 +6,14 @@ linux:
     cmd: |
       set -eu
       npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@1.0.2
-      # OptChat is our own reviewed copy; see README for provenance.
-      (cd ~/.dotfiles/ai/pi/extensions/optchat && npm ci --ignore-scripts --no-audit --no-fund)
-      pi install ~/.dotfiles/ai/pi/extensions/optchat
       pi install npm:pi-notify@1.4.0
       pi install npm:@bacnh85/pi-checkpoint@0.1.9
-      # Claude Code subscription provider; not on npm, so pinned to the reviewed commit.
       pi install git:github.com/earendil-works/pi-claude-code@d5b5e04c314d3452d357174d16d10dda34daa2d2
       pi mcp add brain-portal --url http://127.0.0.1:1937/v1/mcp
-      pi mcp add xbol-knowledge --url http://127.0.0.1:1934/v1/mcp
-      pi mcp add iteramind-knowledge --url https://okf.iteramind.dev/mcp
       pi_mcp="$HOME/.pi/agent/mcp.json"
       if [ -f "$pi_mcp" ]; then
         tmp_pi_mcp="$(mktemp)"
-        /usr/bin/jq 'del(.mcpServers.monad)' "$pi_mcp" > "$tmp_pi_mcp"
+        /usr/bin/jq 'del(.mcpServers["xbol-knowledge"], .mcpServers["iteramind-knowledge"])' "$pi_mcp" > "$tmp_pi_mcp"
         mv "$tmp_pi_mcp" "$pi_mcp"
       fi
       pi --version
