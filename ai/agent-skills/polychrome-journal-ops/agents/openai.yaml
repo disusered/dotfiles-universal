@@ -1,4 +1,0 @@
-interface:
-  display_name: "Polychrome Journal Operations"
-  short_description: "Process selected Black entries safely"
-  default_prompt: "Use $polychrome-journal-ops to process my newest unprocessed Black entry, capture its URLs in Karakeep, and propose Polychrome connections without accepting anything."

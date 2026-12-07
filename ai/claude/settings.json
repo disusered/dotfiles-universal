@@ -115,8 +115,11 @@
   "skipWorkflowUsageWarning": true,
   "theme": "dark",
   "skipAutoPermissionPrompt": true,
-  "voiceEnabled": true,
   "autoMode": {
+    "soft_deny": [
+      "$defaults",
+      "Bash(terraform apply:*), Bash(tofu apply:*) — Terraform/OpenTofu applies run only in CI runners, never locally"
+    ],
     "environment": [
       "### Org-wide",
       "**Organization**: None configured",
@@ -129,9 +132,9 @@
       "**Network posture**: None configured — assume ordinary developer machine with open internet",
       "**Host containment**: None configured — assume Claude Code runs on an ordinary developer machine with open internet",
       "**Source control**: disusered/*, iteramind/*, and club-tijuana/* remotes on GitHub",
-      "**Trusted internal domains**: brain.disusered.com, brain-mcp.disusered.com, xbol-mcp.disusered.com, okf.iteramind.dev, mcp.iteramind.dev, discord-mcp.iteramind.dev",
+      "**Trusted internal domains**: brain.disusered.com, brain-mcp.disusered.com, mcp.iteramind.dev, discord-mcp.iteramind.dev",
       "**Trusted cloud buckets**: None configured",
-      "**Key internal services**: brain.disusered.com / brain-mcp.disusered.com, okf.iteramind.dev, mcp.iteramind.dev, iteramind.atlassian.net, odasoftmx.atlassian.net",
+      "**Key internal services**: brain.disusered.com / brain-mcp.disusered.com, mcp.iteramind.dev, iteramind.atlassian.net, odasoftmx.atlassian.net",
       "**Internal package registry**: None configured",
       "**Sensitive data locations & audiences**: utilities/langfuse/provision-credentials.mjs, workshop/skunkworks/banorte-importer-poc/.env.example, workshop/skunkworks/email-ynab-updater/.env.example, and fixtures/private/ (gitignored) — share only with audiences cleared at the [named+specifics] bar",
       "**Data retention / declassification**: None configured",
@@ -143,10 +146,9 @@
       "**Trusted repos**: /home/carlos/.dotfiles, /home/carlos/Development/ME/herding-cats, /home/carlos/Development/ITERAMIND, and /home/carlos/Development/XBOL",
       "**Org-specific CLIs**: twg (Atlassian/Jira work for Iteramind and Odasoft accounts); gh (GitHub PRs, issues, merges, checks); jj (Jujutsu, personal local-checkout workflow — only in checkouts containing .jj/ at their root)",
       "routine under carlos/ prefix: signed commits via harness-specific SSH key (~/.ssh/agents/<harness>) need no 1Password approval"
-    ],
-    "soft_deny": [
-      "$defaults",
-      "Bash(terraform apply:*), Bash(tofu apply:*) — Terraform/OpenTofu applies run only in CI runners, never locally"
     ]
-  }
+  },
+  "voiceEnabled": true,
+  "agentPushNotifEnabled": false,
+  "inputNeededNotifEnabled": false
 }

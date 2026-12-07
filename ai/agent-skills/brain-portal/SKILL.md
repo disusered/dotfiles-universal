@@ -17,31 +17,10 @@ is not a chatbot, an agent runtime, or a general-purpose database interface.
 3. Run `pnpm portalctl help` to verify the current command surface. Do not infer
    commands from this skill when the checked-out application differs.
 
-## Signed Stdio MCP and Provenance (Decision 0110)
+## Signed Stdio MCP
 
-- Local coding harnesses (`Antigravity`, `Claude Code`, `Codex`) connect to
-  `brain-portal` over **signed stdio** (`node .../apps/mcp/dist/bin.js --portal-url http://127.0.0.1:43110 --polychrome-root ~/Development/ME/herding-cats`).
-  Each session certifies an ephemeral in-memory Ed25519 run key using its
-  enrolled harness key (`~/.ssh/agents/{antigravity,claude,codex}` ->
-  `agent:antigravity`, `agent:claude`, `agent:codex`), registers the run via
-  `POST /api/v1/agent-runs`, and signs every Portal request with RFC 9421 HTTP
-  Message Signatures.
-- `brain-portal-mcp.service` (`127.0.0.1:1937`, `process:portal-mcp`) serves
-  `brain-agent` over loopback and hosted connectors over Cloudflare Access
-  (`brain-mcp.disusered.com`). Rebuild `apps/mcp` (`pnpm --filter @brain-portal/mcp build`)
-  whenever MCP tool contracts or `signer.ts` change in development before a full
-  `scripts/deploy.sh` release.
-
-## Session Document Rules
-
-Portal enforces session-document admission in code (`delivery` retired; routine
-`plan`, `findings`, `handoff`, and prose-only `explainer` suppressed for agents
-unless `requestedByHuman: true`; zero code paths/identifiers and word caps).
-Publish only stakeholder contracts (`walkthrough`), preflight blocker rounds
-(`grilling` + `artifacts_ask` with structured `blocker`), or visual/requested
-architecture (`flow`, `architecture`, visual `explainer`). Reply with only the
-`terminalLine`, Portal link, and 1–2 sentences, plus hard execution proof from
-the live runtime.
+- Local coding harnesses (`Antigravity`, `Claude Code`, `Codex`) connect to `brain-portal` over signed stdio (`node .../apps/mcp/dist/bin.js --portal-url http://127.0.0.1:43110`), certifying an ephemeral Ed25519 run key with `~/.ssh/agents/{antigravity,claude,codex}`.
+- `brain-portal-mcp.service` (`127.0.0.1:1937`) serves `brain-agent` over loopback and hosted connectors over Cloudflare Access (`brain-mcp.disusered.com`). Rebuild `apps/mcp` (`pnpm --filter @brain-portal/mcp build`) when MCP tools change.
 
 ## Publish an Artifact
 
@@ -92,11 +71,9 @@ They do not authorize a purchase, allocate money, or infer affordability.
 ## Preserve Authority Boundaries
 
 - Do not write directly to the portal PostgreSQL database.
-- Do not mutate hledger, YNAB, or authored OKF Markdown through the portal.
-- Treat hledger as accounting authority, authored Markdown as Brain authority,
-  and staged YNAB data as read-only evidence.
-- Keep exact personal finance values and receipt contents out of Git, Brain
-  pages, logs, and chat summaries unless explicitly requested.
+- Do not mutate hledger or YNAB through the portal.
+- Treat hledger as accounting authority and staged YNAB data as read-only evidence.
+- Keep exact personal finance values and receipt contents out of Git, logs, and chat summaries unless explicitly requested.
 - Use the separate `financial-planning` skill when a request changes confirmed
   financial actuals, quotes, or ledger funding evidence.
 
@@ -133,7 +110,7 @@ When asked to deploy Brain Portal, its MCP tools, or `brain-agent`:
    curl -fsS http://127.0.0.1:43140/v1/health
    ```
 
-## Langfuse Tracing and Correlation (Decisions 0103, 0105)
+## Langfuse Tracing and Correlation
 
 - Self-hosted Langfuse runs at `https://langfuse.disusered.com` (`127.0.0.1:43150`,
   `tools/langfuse`). Service keys are provisioned via

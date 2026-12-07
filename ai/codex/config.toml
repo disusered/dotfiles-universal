@@ -140,12 +140,6 @@ trust_level = "trusted"
 [projects."/home/carlos/Development/XBOL/xbol-bastion/XBOL.Bastion/XBOL.AccessBastion.Client"]
 trust_level = "trusted"
 
-[projects."/home/carlos/Development/ME/herding-cats/brain"]
-trust_level = "trusted"
-
-[projects."/home/carlos/Development/ME/herding-cats/polychrome"]
-trust_level = "trusted"
-
 [projects."/home/carlos/Development/ME/STUDY/anthropic"]
 trust_level = "trusted"
 
@@ -192,7 +186,7 @@ trusted_hash = "sha256:37246c58dda596dfef66427d1813722e04f53d3493c705b1a045c5c60
 
 [mcp_servers.brain-portal]
 command = "node"
-args = ["/home/carlos/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js", "--portal-url", "http://127.0.0.1:43110", "--polychrome-root", "/home/carlos/Development/ME/herding-cats"]
+args = ["/home/carlos/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js", "--portal-url", "http://127.0.0.1:43110"]
 startup_timeout_sec = 30.0
 
 [mcp_servers.brain-portal.env]
@@ -238,8 +232,8 @@ url = "https://mcp.figma.com/mcp"
 command = "uvx"
 args = ["git+https://github.com/googlecolab/colab-mcp"]
 
-[mcp_servers.okf_shared]
-url = "https://okf.iteramind.dev/mcp"
+[mcp_servers.iteramind_mcp]
+url = "https://mcp.iteramind.dev/mcp"
 
 [mcp_servers.twenty]
 url = "https://crm.setec.one/mcp"

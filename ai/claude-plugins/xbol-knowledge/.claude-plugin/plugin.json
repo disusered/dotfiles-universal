@@ -1,8 +1,0 @@
-{
-  "name": "xbol-knowledge",
-  "displayName": "XBOL Knowledge",
-  "version": "1.3.0",
-  "description": "Skill for the XBOL ticketing and cashless platforms' knowledge base, used with the XBOL Knowledge connector.",
-  "author": { "name": "Carlos Rosquillas" },
-  "keywords": ["knowledge", "okf", "xbol"]
-}

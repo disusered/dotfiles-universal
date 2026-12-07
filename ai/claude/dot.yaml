@@ -27,9 +27,7 @@ linux|darwin:
             "args": [
               ($ENV.HOME + "/Development/ME/herding-cats/projects/brain-portal/apps/mcp/dist/bin.js"),
               "--portal-url",
-              "http://127.0.0.1:43110",
-              "--polychrome-root",
-              ($ENV.HOME + "/Development/ME/herding-cats")
+              "http://127.0.0.1:43110"
             ],
             "env": {
               "PORTAL_URL": "http://127.0.0.1:43110",

@@ -18,14 +18,6 @@
     "read_file(/home/carlos/.gemini/antigravity/brain)",
 
     "mcp(brain-portal/*)",
-    "mcp(okf-shared/okf_v1_context)",
-    "mcp(okf-shared/okf_v1_index)",
-    "mcp(okf-shared/okf_v1_list)",
-    "mcp(okf-shared/okf_v1_search)",
-    "mcp(okf-shared/okf_v1_read)",
-    "mcp(okf-shared/okf_v1_links)",
-    "mcp(okf-shared/okf_v1_validate)",
-    "mcp(okf-shared/okf_v1_inspect)",
 
     "command(twg help)",
     "command(env TWG_CONFIG_DIR=/home/carlos/.config/twg/accounts/iteramind twg help)",

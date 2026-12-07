@@ -4,7 +4,3 @@ global:
   links:
     fact-checker.md: ~/.claude/agents/fact-checker.md
     fact_checker.toml: ~/.codex/agents/fact_checker.toml
-    knowledge_explorer.toml: ~/.codex/agents/knowledge_explorer.toml
-    knowledge_curator.toml: ~/.codex/agents/knowledge_curator.toml
-    journal_explorer.toml: ~/.codex/agents/journal_explorer.toml
-    connection_researcher.toml: ~/.codex/agents/connection_researcher.toml

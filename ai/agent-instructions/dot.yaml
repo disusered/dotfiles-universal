@@ -1,12 +1,8 @@
 global:
   installs:
-    cmd: rm -f ~/.gemini/GEMINI.md
+    cmd: rm -f ~/.gemini/GEMINI.md ~/.claude/TIGER_STYLE.md ~/.codex/TIGER_STYLE.md ~/.gemini/TIGER_STYLE.md
   links:
     AGENTS.md:
       - ~/.claude/CLAUDE.md
       - ~/.codex/AGENTS.md
       - ~/.gemini/AGENTS.md
-    TIGER_STYLE.md:
-      - ~/.claude/TIGER_STYLE.md
-      - ~/.codex/TIGER_STYLE.md
-      - ~/.gemini/TIGER_STYLE.md

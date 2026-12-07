@@ -7,15 +7,6 @@ global:
     manage-course-notebooks:
       - ~/.agents/skills/manage-course-notebooks
       - ~/.claude/skills/manage-course-notebooks
-    okf-knowledge-ops: ~/.agents/skills/okf-knowledge-ops
-    okf-toolkit-maintenance:
-      - ~/.agents/skills/okf-toolkit-maintenance
-      - ~/.claude/skills/okf-toolkit-maintenance
-    okf-shared-bundle: ~/.agents/skills/okf-shared-bundle
-    polychrome-journal-ops: ~/.agents/skills/polychrome-journal-ops
-    polychrome-knowledge-ops: ~/.agents/skills/polychrome-knowledge-ops
-    karakeep-polychrome: ~/.agents/skills/karakeep-polychrome
-    xbol-knowledge-ops: ~/.agents/skills/xbol-knowledge-ops
     financial-planning:
       - ~/.agents/skills/financial-planning
     brain-portal:
