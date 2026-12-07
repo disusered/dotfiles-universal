@@ -1,6 +1,6 @@
 [Unit]
 Description=Cloudflare Tunnel for the work device's published MCP servers
-After=network-online.target brain-portal-mcp.service xbol-knowledge-mcp.service
+After=network-online.target brain-portal-mcp.service
 Wants=network-online.target
 
 [Service]
