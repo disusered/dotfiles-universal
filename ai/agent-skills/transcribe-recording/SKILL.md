@@ -20,8 +20,8 @@ Follow-up work is in the Portal Notebook "Meeting transcripts & People".
   source of truth. Upload it fresh every run; an older copy in Drive may predate
   fixes.
 - **Colab account:** crosquillas@gmail.com (Colab Pro credits; the logo reads
-  PRO). Select it by index (`?authuser=1` on 2026-11-05) and confirm the email
-  in the account menu; `authuser=<email>` silently opens another account.
+  PRO). Select it by index (`?authuser=N`) and confirm the email in the
+  account menu; `authuser=<email>` silently opens another account.
 - **Import:** `pnpm portalctl transcript import-colab`, run in `$CATS/projects/brain-portal`.
 - **Read back:** the Brain Portal MCP tool `transcripts_read`.
 

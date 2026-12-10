@@ -10,8 +10,9 @@ Universal dotfiles repository managed by Rotz (`dot.yaml` per module: `installs`
 
 ## Layout
 
-- `/tools` — CLI and desktop configs (`git`, `neovim`, `zsh`, `kitty`, `hyprland`)
-- `/languages` — language toolchains (`node`, `python`, `rust`, `go`, `dotnet`, `ruby`, `lua`)
+- `/tools` — CLI and desktop configs (`git`, `zsh`, `kitty`, `hyprland`)
+- `/editors` — editor configs (`neovim`, `vscode`)
+- `/languages` — language toolchains (`javascript`, `python`, `rust`, `go`, `dotnet`, `ruby`, `lua`)
 - `/ai` — harness instructions (`ai/agent-instructions/AGENTS.md`), skills (`ai/agent-skills`), and CLI configs (`claude`, `codex`, `antigravity-cli`)
 - `/lib`, `/arch`, `/packages`, `/modules` — OS/platform modules
 
