@@ -1,0 +1,5 @@
+linux|darwin:
+  installs:
+    cmd: chmod +x ~/.dotfiles/tools/cell/cell.mjs
+  links:
+    cell.mjs: ~/.local/bin/cell

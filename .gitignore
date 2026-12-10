@@ -86,5 +86,7 @@ __pycache__/
 /ai/claude/skills/photographing-software
 /ai/claude/skills/session-reels
 /ai/claude/skills/ui-skills-root
+/ai/claude/skills/archify
+/ai/claude/skills/archify-pr
 # skill-creator eval output.
 /ai/claude/skills/*-workspace/

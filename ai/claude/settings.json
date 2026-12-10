@@ -87,7 +87,8 @@
     "mcp-server-dev@claude-plugins-official": true,
     "claude-security@claude-plugins-official": true,
     "cc-plugin-you-should-know@builtin": false,
-    "neon-postgres@neon": true
+    "neon-postgres@neon": true,
+    "xbol-knowledge@synced": false
   },
   "effortLevel": "medium",
   "modelSettings": {
@@ -114,6 +115,8 @@
   "skipDangerousModePermissionPrompt": false,
   "skipWorkflowUsageWarning": true,
   "theme": "dark",
+  "inputNeededNotifEnabled": false,
+  "agentPushNotifEnabled": false,
   "skipAutoPermissionPrompt": true,
   "autoMode": {
     "soft_deny": [
@@ -148,7 +151,5 @@
       "routine under carlos/ prefix: signed commits via harness-specific SSH key (~/.ssh/agents/<harness>) need no 1Password approval"
     ]
   },
-  "voiceEnabled": true,
-  "agentPushNotifEnabled": false,
-  "inputNeededNotifEnabled": false
+  "voiceEnabled": true
 }
