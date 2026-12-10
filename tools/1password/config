@@ -7,6 +7,39 @@ Include ~/.ssh/1Password/config
 # --- Work Integration ---
 Include ~/.ssh/CRI/config
 
+# --- Agent push identities (herding-cats write deploy keys) ---
+Host github-agent-claude
+  HostName github.com
+  User git
+  IdentityAgent none
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/agents/claude-push
+  ForwardAgent no
+
+Host github-agent-codex
+  HostName github.com
+  User git
+  IdentityAgent none
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/agents/codex-push
+  ForwardAgent no
+
+Host github-agent-antigravity
+  HostName github.com
+  User git
+  IdentityAgent none
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/agents/antigravity-push
+  ForwardAgent no
+
+Host github-agent-pi
+  HostName github.com
+  User git
+  IdentityAgent none
+  IdentitiesOnly yes
+  IdentityFile ~/.ssh/agents/pi-push
+  ForwardAgent no
+
 # --- Global Settings ---
 # Ensures all SSH connections use the 1Password agent and forward it.
 Host *

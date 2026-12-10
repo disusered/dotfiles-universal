@@ -4,3 +4,5 @@
   signingkey = ~/.ssh/agents/claude
 [gpg "ssh"]
   program = ssh-keygen
+[url "git@github-agent-claude:disusered/herding-cats"]
+  insteadOf = git@github.com:disusered/herding-cats
