@@ -88,7 +88,9 @@
     "claude-security@claude-plugins-official": true,
     "cc-plugin-you-should-know@builtin": false,
     "neon-postgres@neon": true,
-    "xbol-knowledge@synced": false
+    "xbol-knowledge@synced": false,
+    "okf-knowledge@synced": false,
+    "iteramind-knowledge@synced": false
   },
   "effortLevel": "medium",
   "modelSettings": {
