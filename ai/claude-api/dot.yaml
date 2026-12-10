@@ -1,0 +1,8 @@
+linux|darwin:
+  installs:
+    cmd: |
+      set -eu
+      npx --yes skills add anthropics/skills -g --skill claude-api --agent codex -y
+    depends:
+      - /ai/agent-skills
+      - /ai/codex
