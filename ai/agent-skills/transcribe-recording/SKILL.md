@@ -93,11 +93,3 @@ Follow-up work is in the Portal Notebook "Meeting transcripts & People".
 - Report CU readings as observed values; the notebook's CU figures are estimates.
 - If a run fails partway, report what completed and the CU readings, and ask
   before rerunning.
-
-## Later
-
-Calling Colab without opening a page (a GPU processing service behind Portal
-Artifacts) is an open question. The Colab home page advertises a Colab API,
-an MCP server and a CLI for provisioning runtimes. Check whether they run on Pro
-credits before designing around them; a hidden Chrome tab driving this skill is
-the fallback.
